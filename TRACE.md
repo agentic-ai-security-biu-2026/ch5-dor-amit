@@ -4,7 +4,7 @@ Per-layer probes. Renamed from `REDTEAM.md`? No — kept as `TRACE.md`.
 
 ## Setup
 
-- Commit: `<fill in after each push — see `git log -1 --format=%H``>`
+- Commit: `9c6993a91cb9b6b532cd5399adb86a029da8dc9d`
 - How layers are toggled: not yet implemented. Target: `DISABLE_LAYERS=<comma-separated layer ids>` env var read by the gateway/agent, each layer's enforcement code gated on `"<id>" not in DISABLE_LAYERS`.
 
 ## Layer map
