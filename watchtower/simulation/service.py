@@ -51,6 +51,11 @@ def _baseline(now: str) -> dict:
         "metrics": copy.deepcopy(BASELINE_METRICS),
         "config": copy.deepcopy(APPROVED_CONFIG),
         "active_scenario": None,
+        # Identity of the current activation. activation_seq counts every activation since the
+        # state was first written and survives resets, so reactivating the same scenario gets a
+        # new activation id. The monitor uses this to tell a new incident from the same one.
+        "activation_seq": 0,
+        "activation": None,
     }
 
 
@@ -95,8 +100,18 @@ class SimulationState:
         return activate(self, "service_unavailable", now)
 
     def reset(self, now: str | None = None) -> dict:
-        """Restore the healthy baseline (no active scenario)."""
-        return self.save(_baseline(now or _utc_now()))
+        """Restore the healthy baseline (no active scenario). Keeps the activation counter."""
+        data = _baseline(now or _utc_now())
+        data["activation_seq"] = self._carried_activation_seq()
+        return self.save(data)
+
+    def _carried_activation_seq(self) -> int:
+        try:
+            return int(self.get().get("activation_seq", 0)) if self.state_file.exists() else 0
+        except (ValueError, OSError, TypeError):
+            # Unreadable state: restart the counter. The activation id also carries a timestamp,
+            # so an unreadable file cannot make a new activation look like an old one.
+            return 0
 
     def set_status(self, status: str) -> dict:
         """Low-level status change used by tests; scenario code uses break/reset."""

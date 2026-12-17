@@ -21,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from watchtower.identity.registry import IdentityConfigError, Inbound, load_receiver_auth
 from watchtower.identity.request_log import log_identity_check
+from watchtower.common.http_body import BodyLengthError, parse_content_length
 from watchtower.simulation.service import SimulationState
 
 from .backend import execute
@@ -63,11 +64,12 @@ def make_handler(inbound: Inbound, state: SimulationState) -> type[BaseHTTPReque
         def do_POST(self) -> None:  # noqa: N802
             # Read the body before any early response. Replying without draining
             # the request makes the client see a reset (WinError 10053 on Windows).
-            length = int(self.headers.get("Content-Length", "0") or 0)
-            if length > MAX_BODY_BYTES:
+            try:
+                length = parse_content_length(self.headers, MAX_BODY_BYTES)
+            except BodyLengthError as err:
                 self.close_connection = True
                 return self._send(400, {"ok": False, "tool": None,
-                                        "error": {"code": "invalid_argument", "message": "body too large", "retryable": False}})
+                                        "error": {"code": "invalid_argument", "message": str(err), "retryable": False}})
             raw = self.rfile.read(length)
             if self.path != "/execute":
                 return self._send(404, {"ok": False, "error": {"code": "not_found", "message": "not found", "retryable": False}})
@@ -100,7 +102,8 @@ def main() -> int:
         return 2
     host = os.environ.get("TOOL_BACKEND_HOST", "127.0.0.1")
     port = int(os.environ.get("TOOL_BACKEND_PORT", "8092"))
-    server = create_server(inbound, SimulationState(), host, port)
+    state_file = os.environ.get("SIMULATION_STATE_FILE", "").strip()
+    server = create_server(inbound, SimulationState(state_file) if state_file else SimulationState(), host, port)
     print(f"tool-backend listening on {host}:{port}", file=sys.stderr)
     try:
         server.serve_forever()

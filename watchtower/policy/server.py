@@ -33,6 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from watchtower.contracts import LayerId, ToggleConfigError, load_service_toggles
 from watchtower.identity.registry import IdentityConfigError, load_receiver_auth
 from watchtower.identity.request_log import log_identity_check
+from watchtower.common.http_body import BodyLengthError, parse_content_length
 
 from .engine import ID_RE, decide
 
@@ -45,10 +46,15 @@ class ConfigError(RuntimeError):
     pass
 
 
-def outcome_for_status(status: int) -> str:
-    """Whether the tool ran, from the HTTP status (policy_contract.md, section 'Outcome')."""
+def is_success_envelope(envelope: object) -> bool:
+    """A downstream success: ok is exactly true and result is an object (policy_contract.md, Outcome)."""
+    return isinstance(envelope, dict) and envelope.get("ok") is True and isinstance(envelope.get("result"), dict)
+
+
+def outcome_for(status: int, envelope: object) -> str:
+    """Whether the tool ran (policy_contract.md, 'Outcome'). EXECUTED needs a valid success body."""
     if status == 200:
-        return "EXECUTED"
+        return "EXECUTED" if is_success_envelope(envelope) else "UNKNOWN"
     if status == 403:
         return "DENIED"
     if 400 <= status < 500:
@@ -72,7 +78,7 @@ def _stamp(body: dict, status: int, call_id, decision: str | None, reason: str |
         "timestamp_utc": _now(),
         "decision": decision,
         "reason_code": reason,
-        "outcome": outcome_for_status(status),
+        "outcome": outcome_for(status, body),
     })
     return out
 
@@ -154,10 +160,11 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
 
         def do_POST(self) -> None:  # noqa: N802
             # Read the body before any early response (see tools/server.py).
-            length = int(self.headers.get("Content-Length", "0") or 0)
-            if length > MAX_BODY_BYTES:
+            try:
+                length = parse_content_length(self.headers, MAX_BODY_BYTES)
+            except BodyLengthError as err:
                 self.close_connection = True
-                return self._reply(400, _error(None, "invalid_request", "body too large", False))
+                return self._reply(400, _error(None, "invalid_request", str(err), False))
             raw = self.rfile.read(length)
             if self.path != "/tools/call":
                 return self._reply(404, _error(None, "invalid_request", "not found", False))
@@ -188,6 +195,10 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
                                                "policy failed while forwarding; outcome unknown", False)
             if not isinstance(envelope, dict):
                 status, envelope = 502, _error(payload["tool"], "internal_error", "gateway envelope invalid", False)
+            elif status == 200 and not is_success_envelope(envelope):
+                # A 200 that is not a valid success (ok not true, or no result object) is not EXECUTED.
+                status, envelope = 502, _error(payload["tool"], "internal_error",
+                                               "gateway 200 response is not a valid result; outcome unknown", False)
             return self._reply(status, envelope, call_id, verdict.decision, verdict.reason_code)
 
     return Handler

@@ -1,6 +1,6 @@
 # Policy Contract (Layer 3, Wave 1: read-only path)
 
-**Status: Wave 1. Revised after Owner A's review.** The sensitive-action extension (restart approval, durable Audit ACK) is Wave 2 and is **not** part of this contract. Owner A to confirm the freeze.
+**Status: Wave 1. Revised after Owner A's review (second revision: the EXECUTED rule is tightened to a valid success body; 200 responses that are not valid successes are now 502 UNKNOWN).** The sensitive-action extension (restart approval, durable Audit ACK) is Wave 2 and is **not** part of this contract. Owner A to confirm the freeze.
 
 This document describes what `watchtower/policy/server.py` and `watchtower/policy/engine.py` actually do in this build. Anything not listed here is not implemented.
 
@@ -104,7 +104,7 @@ Every response to `POST /tools/call` (including 400, 401 and 404) has these fiel
 
 | Outcome | Status | Meaning |
 |---|---|---|
-| `EXECUTED` | 200 | The gateway and backend returned success. |
+| `EXECUTED` | 200 **and** the body has `ok` exactly `true` **and** `result` as a JSON object | The gateway and backend returned a valid success. A 200 that fails either test is not EXECUTED: it is returned as 502 with `outcome: UNKNOWN`. |
 | `DENIED` | 403 | The tool did not run. Either Policy denied it (`decision: deny`), or a downstream layer refused it (`decision: allow`, e.g. `tool_disabled` from the Tool Backend). |
 | `REJECTED` | other 4xx | The request was refused before the tool ran (400, 401, 404, or a non-403 4xx from the gateway). |
 | `UNKNOWN` | any 5xx, or a timeout | The tool may or may not have run. **Outcome cannot be verified.** Do not auto-retry a non-read-only call. |
@@ -113,14 +113,14 @@ Every response to `POST /tools/call` (including 400, 401 and 404) has these fiel
 
 | Status | When | `decision` | `outcome` | Error code |
 |---|---|---|---|---|
-| 200 | Allowed; gateway returned success. | `allow` | `EXECUTED` | (none) |
+| 200 | Allowed; gateway returned a valid success (`ok` is `true`, `result` is an object). | `allow` | `EXECUTED` | (none) |
 | 400 | Body is not JSON, or larger than 64 KiB. | `null` | `REJECTED` | `invalid_request` |
 | 401 | Missing, unknown or wrong inbound token. The gateway is not contacted. | `null` | `REJECTED` | `unauthorized` |
 | 403 | Policy denial. The gateway is not contacted. | `deny` | `DENIED` | `policy_denied` |
 | 403 | Allowed; gateway or backend refused (e.g. `tool_disabled`). | `allow` | `DENIED` | from downstream |
 | 404 | Path other than `/tools/call` (for POST) or `/healthz` (for GET). | `null` | `REJECTED` | `invalid_request` |
 | 500 | Gateway rejected Policy's token (gateway 401), or an unexpected error occurred while forwarding. | `allow` | `UNKNOWN` | `internal_error` |
-| 502 | Gateway returned a non-JSON response. | `allow` | `UNKNOWN` | `internal_error` |
+| 502 | Gateway returned a non-JSON response, or a 200 that is not a valid success (`ok` not `true`, or no `result` object). | `allow` | `UNKNOWN` | `internal_error` |
 | 503 | Gateway unreachable, connection failed, or timed out (10 s). | `allow` | `UNKNOWN` | `gateway_unavailable` (`retryable: true`, read-only tools only) |
 | 4xx / 5xx passthrough | Gateway returned its own error. Passed through unchanged, then classified by the table above. | `allow` | per table | from gateway |
 
