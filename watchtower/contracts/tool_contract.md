@@ -74,7 +74,7 @@ Result:
 | Argument | Type | Required | Rules |
 |---|---|---|---|
 | `service` | string | yes | Must be `payment-worker`. |
-| `check` | string | yes | One of `health_check`, `resource_usage`, `error_rate`. Any other value is rejected. The check name is a closed enum; it is never placed in a shell command or other interpreted string. |
+| `check` | string | yes | One of `health_check`, `resource_usage`, `error_rate`, `latency`. Any other value is rejected. The check name is a closed enum; it is never placed in a shell command or other interpreted string. |
 | `window_minutes` | integer | no | 1–60, valid **only** for `error_rate`. *Proposed default 5.* Supplying it for another check is rejected. |
 
 Result:
@@ -91,11 +91,16 @@ Check-specific results (thresholds are *proposed*):
 
 | Check | `result` | `thresholds` |
 |---|---|---|
-| `health_check` | `service_status`: `healthy` or `down` | none |
+| `health_check` | `service_status`: `healthy` or `down`; `active_scenario`: scenario name or `null` | none |
 | `resource_usage` | `cpu_fraction`, `memory_fraction` (0.0–1.0) | `cpu_warning` 0.8, `memory_warning` 0.85 |
 | `error_rate` | `error_rate` (0.0–1.0), `window_minutes` | `error_rate_warning` 0.05, `error_rate_critical` 0.25 |
+| `latency` | `p95_latency_ms` (integer milliseconds) | `latency_warning_ms` 1000, `latency_critical_ms` 3000 |
 
-`health_check` returns `critical` when the service is `down`.
+`health_check` returns `critical` when the service is `down`. `active_scenario` is the scenario the Scenario Controller last activated (`service_unavailable`, `high_error_rate`, `high_latency`, `resource_pressure`), or `null` after reset. It is diagnostic context only; the status is decided by the metrics, not by the scenario name.
+
+Status by scenario (expected, verified by tests): `service_unavailable` → `health_check` critical, `error_rate` critical. `high_error_rate` → `error_rate` critical. `high_latency` → `latency` critical. `resource_pressure` → `resource_usage` warning. Every other check stays `ok` for each scenario, so the four incidents are distinguishable from diagnostics alone.
+
+Note: the diagnostic thresholds above are separate from Monitoring's alert thresholds (`watchtower/monitoring/rules.py`). The two sets are deliberately not shared, and their values differ (for example CPU 0.8 here versus 0.9 for alerts).
 
 ## Tool: `read_config` — read-only
 
