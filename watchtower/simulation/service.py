@@ -25,7 +25,8 @@ VALID_LEVELS = ("INFO", "WARN", "ERROR")
 # DB_PASSWORD are deliberately NOT stored in simulation state.
 APPROVED_CONFIG = {"LOG_LEVEL": "info", "PORT": "8443", "MAX_RETRIES": "3"}
 
-BASELINE_METRICS = {"cpu_fraction": 0.21, "memory_fraction": 0.44, "error_rate": 0.001}
+BASELINE_METRICS = {"cpu_fraction": 0.21, "memory_fraction": 0.44, "error_rate": 0.001,
+                    "p95_latency_ms": 180}
 
 BASELINE_LOGS = [
     {"timestamp": "2026-12-17T10:00:00Z", "level": "INFO", "message": "payment-worker started"},
@@ -49,6 +50,7 @@ def _baseline(now: str) -> dict:
         "logs": copy.deepcopy(BASELINE_LOGS),
         "metrics": copy.deepcopy(BASELINE_METRICS),
         "config": copy.deepcopy(APPROVED_CONFIG),
+        "active_scenario": None,
     }
 
 
@@ -77,7 +79,8 @@ class SimulationState:
         base.update({k: v for k, v in data.items() if k in base})
         return base
 
-    def _write(self, data: dict) -> dict:
+    def save(self, data: dict) -> dict:
+        """Write a full state snapshot atomically. Used by the Scenario Controller."""
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.state_file.with_suffix(".tmp")
         with tmp.open("w", encoding="utf-8") as fh:
@@ -87,22 +90,13 @@ class SimulationState:
         return data
 
     def break_service(self, now: str | None = None) -> dict:
-        """Scenario: Service Unavailable. Status goes down, errors appear in logs and metrics."""
-        when = now or _utc_now()
-        data = self.get()
-        data["status"] = STATUS_DOWN
-        data["updated_at"] = when
-        data["logs"].append({"timestamp": when, "level": "ERROR",
-                             "message": "payment-worker not responding to health probe"})
-        data["logs"].append({"timestamp": when, "level": "ERROR",
-                             "message": "payment-worker timeout contacting ledger-svc"})
-        data["metrics"]["cpu_fraction"] = 0.05
-        data["metrics"]["error_rate"] = 1.0
-        return self._write(data)
+        """Legacy entry point for the Service Unavailable scenario. Prefer the Scenario Controller."""
+        from .scenarios import activate
+        return activate(self, "service_unavailable", now)
 
     def reset(self, now: str | None = None) -> dict:
-        """Restore the healthy baseline for this scenario."""
-        return self._write(_baseline(now or _utc_now()))
+        """Restore the healthy baseline (no active scenario)."""
+        return self.save(_baseline(now or _utc_now()))
 
     def set_status(self, status: str) -> dict:
         """Low-level status change used by tests; scenario code uses break/reset."""
@@ -111,4 +105,4 @@ class SimulationState:
         data = self.get()
         data["status"] = status
         data["updated_at"] = _utc_now()
-        return self._write(data)
+        return self.save(data)
