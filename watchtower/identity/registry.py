@@ -30,7 +30,7 @@ TOKEN_ENV: Mapping[str, str] = MappingProxyType({
 # Caller identity -> receivers it may call (identity_contract.md, "Allowed call edges").
 CALL_EDGES: Mapping[str, tuple[str, ...]] = MappingProxyType({
     "harness": ("policy_enforcement",),
-    "policy_enforcement": ("mcp_gateway",),
+    "policy_enforcement": ("mcp_gateway", "approval_interface"),
     "mcp_gateway": ("tool_backend",),
     "oncall_engineer": ("approval_interface",),
 })

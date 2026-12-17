@@ -85,7 +85,7 @@ class ReceiverTableTests(unittest.TestCase):
         self.assertEqual(callers_of("policy_enforcement"), ("harness",))
         self.assertEqual(callers_of("mcp_gateway"), ("policy_enforcement",))
         self.assertEqual(callers_of("tool_backend"), ("mcp_gateway",))
-        self.assertEqual(callers_of("approval_interface"), ("oncall_engineer",))
+        self.assertEqual(set(callers_of("approval_interface")), {"oncall_engineer", "policy_enforcement"})
         self.assertEqual(callers_of("harness"), ())
 
     def test_gateway_loads_inbound_policy_and_outbound_own_token(self) -> None:
