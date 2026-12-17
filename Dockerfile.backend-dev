@@ -12,6 +12,6 @@ COPY watchtower /app/watchtower
 
 # Non-root user. Runtime folders are created here so named volumes inherit app ownership.
 RUN useradd --create-home --uid 10001 app \
- && mkdir -p /app/watchtower/simulation/runtime /app/watchtower/monitoring/runtime \
- && chown -R app:app /app/watchtower/simulation/runtime /app/watchtower/monitoring/runtime
+ && mkdir -p /app/watchtower/simulation/runtime /app/watchtower/monitoring/runtime /app/watchtower/approval/runtime \
+ && chown -R app:app /app/watchtower/simulation/runtime /app/watchtower/monitoring/runtime /app/watchtower/approval/runtime
 USER app
