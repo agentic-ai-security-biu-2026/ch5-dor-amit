@@ -17,12 +17,12 @@ Layer 1 answers **who is calling** at a protected service boundary. It does not 
 | `mcp_gateway` | service | `WATCHTOWER_TOKEN_MCP_GATEWAY` | `tool_backend` | Implemented |
 | `tool_backend` | service | none (no outbound call) | — | Implemented (receiver only) |
 | `oncall_engineer` | simulated human (lab only) | `WATCHTOWER_TOKEN_ONCALL_ENGINEER` | `approval_interface` | Token defined; Approval service is Wave 2 / later WP |
-| `approval_interface` | service | none (receives only) | — | Implemented; standalone, not yet called by Policy |
+| `approval_interface` | service | `WATCHTOWER_TOKEN_APPROVAL_INTERFACE` | `audit_service` | Implemented; standalone, not yet called by Policy. Audit ACK client, interim (see approval_contract.md §9) |
 | `monitoring_system` | local component | none | — | Not a network caller in the MVP (Rev 6: local direct invocation, not a Layer 1 boundary) |
 | `scenario_controller` | local CLI | none | — | Not a network caller |
 | `audit_service` | service (Owner A) | owned by Owner A | writer endpoints | Owner A integrates the shared identity logic inside `watchtower/audit/` (agreed option a) |
 
-**Allowed call edges:** `harness → policy_enforcement`, `policy_enforcement → mcp_gateway`, `policy_enforcement → approval_interface`, `mcp_gateway → tool_backend`, `oncall_engineer → approval_interface`. Any other caller is rejected at the receiver.
+**Allowed call edges:** `harness → policy_enforcement`, `policy_enforcement → mcp_gateway`, `policy_enforcement → approval_interface`, `approval_interface → audit_service`, `mcp_gateway → tool_backend`, `oncall_engineer → approval_interface`. Any other caller is rejected at the receiver.
 
 ## Token format and convention
 
@@ -52,6 +52,7 @@ Per-receiver lookup tables (WP6):
 | `mcp_gateway` | `policy_enforcement` |
 | `tool_backend` | `mcp_gateway` |
 | `approval_interface` | `oncall_engineer` (`POST /approvals`), `policy_enforcement` (`/check`, `/consume`) |
+| `audit_service` | `approval_interface` (**requested, Owner A to add to the Audit receiver table**) |
 
 ## Identity-disabled test mode (Rev 6)
 

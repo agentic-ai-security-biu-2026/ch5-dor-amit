@@ -25,6 +25,7 @@ TOKEN_ENV: Mapping[str, str] = MappingProxyType({
     "policy_enforcement": "WATCHTOWER_TOKEN_POLICY_ENFORCEMENT",
     "mcp_gateway": "WATCHTOWER_TOKEN_MCP_GATEWAY",
     "oncall_engineer": "WATCHTOWER_TOKEN_ONCALL_ENGINEER",
+    "approval_interface": "WATCHTOWER_TOKEN_APPROVAL_INTERFACE",
 })
 
 # Caller identity -> receivers it may call (identity_contract.md, "Allowed call edges").
@@ -33,6 +34,7 @@ CALL_EDGES: Mapping[str, tuple[str, ...]] = MappingProxyType({
     "policy_enforcement": ("mcp_gateway", "approval_interface"),
     "mcp_gateway": ("tool_backend",),
     "oncall_engineer": ("approval_interface",),
+    "approval_interface": ("audit_service",),
 })
 
 # Toggles this build actually implements. tool_policy is in scope only for policy_enforcement
