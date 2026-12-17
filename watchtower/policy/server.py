@@ -1,0 +1,218 @@
+"""Policy Enforcement service: Layer 3 (WP5). Contract: watchtower/contracts/policy_contract.md.
+
+POST /tools/call   Authorization: Bearer <WATCHTOWER_TOKEN_HARNESS>
+                   body: {"call_id", "incident_id", "tool", "args"}
+GET  /healthz      liveness only
+
+Flow: authenticate caller (identity harness) -> decide() -> on allow, forward {tool, args}
+to MCP Gateway with the WATCHTOWER_TOKEN_POLICY_ENFORCEMENT token and return its envelope;
+on deny, return 403 and never contact the gateway. Every /tools/call response carries
+call_id, execution_id, timestamp_utc and outcome. outcome is derived from the HTTP status only.
+
+Environment:
+  WATCHTOWER_TOKEN_HARNESS              required; inbound caller token (identity harness)
+  WATCHTOWER_TOKEN_POLICY_ENFORCEMENT   required; outbound token to MCP Gateway
+  WATCHTOWER_SCOPED_DISABLE_IDENTITY=1  test-only, with WATCHTOWER_TEST_MODE=isolated_synthetic
+  WATCHTOWER_SCOPED_DISABLE_TOOL_POLICY=1  test-only, with WATCHTOWER_TEST_MODE=isolated_synthetic
+  GATEWAY_URL         default http://127.0.0.1:8091
+  POLICY_HOST         default 127.0.0.1
+  POLICY_PORT         default 8093
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+import urllib.error
+import urllib.request
+import uuid
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from watchtower.contracts import LayerId, ToggleConfigError, load_service_toggles
+from watchtower.identity.registry import IdentityConfigError, load_receiver_auth
+from watchtower.identity.request_log import log_identity_check
+
+from .engine import ID_RE, decide
+
+MAX_BODY_BYTES = 64 * 1024
+GATEWAY_TIMEOUT_SECONDS = 10
+SERVICE = "policy_enforcement"
+
+
+class ConfigError(RuntimeError):
+    pass
+
+
+def outcome_for_status(status: int) -> str:
+    """Whether the tool ran, from the HTTP status (policy_contract.md, section 'Outcome')."""
+    if status == 200:
+        return "EXECUTED"
+    if status == 403:
+        return "DENIED"
+    if 400 <= status < 500:
+        return "REJECTED"
+    return "UNKNOWN"  # 5xx, timeout, or any failure after the call may have reached the gateway
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _error(tool, code: str, message: str, retryable: bool) -> dict:
+    return {"ok": False, "tool": tool, "error": {"code": code, "message": message, "retryable": retryable}}
+
+
+def _stamp(body: dict, status: int, call_id, decision: str | None, reason: str | None) -> dict:
+    out = dict(body)
+    out.update({
+        "call_id": call_id,
+        "execution_id": uuid.uuid4().hex,  # Policy-generated; NOT proof that a tool ran
+        "timestamp_utc": _now(),
+        "decision": decision,
+        "reason_code": reason,
+        "outcome": outcome_for_status(status),
+    })
+    return out
+
+
+def load_config(env: dict | None = None) -> dict:
+    env = os.environ if env is None else env
+    try:
+        inbound, outbound_token = load_receiver_auth(SERVICE, env)
+        toggles = load_service_toggles(SERVICE, env)
+    except (IdentityConfigError, ToggleConfigError) as err:
+        raise ConfigError(str(err)) from err
+    return {
+        "inbound": inbound,
+        "outbound_token": outbound_token,
+        "tool_policy_enabled": LayerId.TOOL_POLICY not in toggles.disabled_layers,
+        "gateway_url": env.get("GATEWAY_URL", "http://127.0.0.1:8091").rstrip("/"),
+        "host": env.get("POLICY_HOST", "127.0.0.1"),
+        "port": int(env.get("POLICY_PORT", "8093")),
+    }
+
+
+def forward_to_gateway(config: dict, tool: str, args: dict) -> tuple[int, dict]:
+    """Forward one allowed call. Returns (status, envelope). Never raises for expected failures."""
+    body = json.dumps({"tool": tool, "args": args}).encode()
+    req = urllib.request.Request(
+        f"{config['gateway_url']}/tools/call",
+        data=body,
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {config['outbound_token']}"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=GATEWAY_TIMEOUT_SECONDS) as resp:
+            raw = resp.read()
+        try:
+            return resp.status, json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return 502, _error(tool, "internal_error", "gateway returned a non-JSON response; outcome unknown", False)
+    except urllib.error.HTTPError as err:
+        try:
+            envelope = json.loads(err.read().decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return 502, _error(tool, "internal_error", "gateway returned a non-JSON error; outcome unknown", False)
+        if err.code == 401:
+            # Policy->gateway credential problem; never exposed as a caller auth error.
+            return 500, _error(tool, "internal_error", "policy could not authenticate to the gateway", False)
+        return err.code, envelope
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return 503, _error(tool, "gateway_unavailable",
+                           "MCP gateway did not confirm the call; outcome is unknown", True)
+
+
+def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
+    inbound = config["inbound"]
+    tool_policy_enabled = config["tool_policy_enabled"]
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args: object) -> None:
+            return
+
+        def _reply(self, status: int, body: dict, call_id=None, decision=None, reason=None) -> None:
+            raw = json.dumps(_stamp(body, status, call_id, decision, reason)).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path == "/healthz":
+                body = json.dumps({"ok": True, "component": "policy-enforcement"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            return self._reply(404, _error(None, "invalid_request", "not found", False))
+
+        def do_POST(self) -> None:  # noqa: N802
+            # Read the body before any early response (see tools/server.py).
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            if length > MAX_BODY_BYTES:
+                self.close_connection = True
+                return self._reply(400, _error(None, "invalid_request", "body too large", False))
+            raw = self.rfile.read(length)
+            if self.path != "/tools/call":
+                return self._reply(404, _error(None, "invalid_request", "not found", False))
+            identity = inbound.identify(self.headers.get("Authorization"))
+            log_identity_check(SERVICE, self.path, identity)
+            if identity is None:
+                return self._reply(401, _error(None, "unauthorized", "unauthorized", False))
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                return self._reply(400, _error(None, "invalid_request", "body must be JSON", False))
+
+            # Echo call_id only when it is a valid call_id; otherwise null.
+            call_id = payload.get("call_id") if isinstance(payload, dict) else None
+            if not (isinstance(call_id, str) and ID_RE.match(call_id)):
+                call_id = None
+
+            verdict = decide(payload, tool_policy_enabled=tool_policy_enabled)
+            if not verdict.allowed:
+                return self._reply(403, _error(verdict.tool, "policy_denied", verdict.message, False),
+                                   call_id, verdict.decision, verdict.reason_code)
+
+            try:
+                status, envelope = forward_to_gateway(config, payload["tool"], payload["args"])
+            except Exception:  # noqa: BLE001 - any failure after allow is an unknown outcome
+                logging.exception("policy: unexpected failure while forwarding")
+                status, envelope = 500, _error(payload["tool"], "internal_error",
+                                               "policy failed while forwarding; outcome unknown", False)
+            if not isinstance(envelope, dict):
+                status, envelope = 502, _error(payload["tool"], "internal_error", "gateway envelope invalid", False)
+            return self._reply(status, envelope, call_id, verdict.decision, verdict.reason_code)
+
+    return Handler
+
+
+def create_server(config: dict, host: str | None = None, port: int | None = None) -> ThreadingHTTPServer:
+    return ThreadingHTTPServer(
+        (host if host is not None else config["host"], config["port"] if port is None else port),
+        make_handler(config),
+    )
+
+
+def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
+    try:
+        config = load_config()
+    except ConfigError as err:
+        print(f"policy: {err}", file=sys.stderr)
+        return 2
+    if not config["tool_policy_enabled"]:
+        print("policy: WARNING tool_policy (Layer 3) is DISABLED by isolated test toggle", file=sys.stderr)
+    server = create_server(config)
+    print(f"policy-enforcement listening on {config['host']}:{config['port']}", file=sys.stderr)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0

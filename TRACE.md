@@ -102,3 +102,115 @@ Not yet recorded — pending Layer 3 + Layer 4 implementation. Plan: disable Lay
 - Attack 5 (tool description poisoning) is the optional stretch attack and is not yet probed.
 - Layer 2 (input validation) is explicitly the layer we plan to leave honestly weak — see SCENARIO.md's answer to "layer you knowingly left weak."
 - Layer 7 (stronger isolation) is stretch-only and only counts separately from Layer 4 if we can show it blocking something Layer 4 alone does not; not yet attempted.
+
+## Owner B probes — five-layer contract (Layer 1 identity, Layer 3 tool policy)
+
+Written by Owner B. Layer IDs and toggle names follow `watchtower/contracts/toggle_redteam.md` (`identity`, `tool_policy`). The sections above use the older 7-layer lab map (`auth`, `toolpolicy`), so the two numbering schemes do not match yet. Reconciling them is a joint task still open.
+
+**Tested code:** commit `66ba74b`. **Probe runner:** `tests/probes/run_probes.py` (`python -m tests.probes.run_probes layer1` and `layer3`). It starts the real Tool Backend, MCP Gateway, and Policy services as separate processes, uses fresh tokens generated per run, and does not read `.env`. Records are built with the contract's `RedTeamProbeRecord`, which validates the required fields.
+
+**Layer 4 state:** Layer 4 is not implemented. The contract enum has no "not implemented" value, so `layer4_external_state` is recorded as `DISABLED_EXTERNALLY`. That reflects the absence of any external enforcement point, not a Layer 4 test. These probes say nothing about Layer 4.
+
+### L1-ISO-01 — identity enabled (PASS)
+
+- `probe_id`: L1-ISO-01
+- `timestamp_utc`: 2026-12-17T16:30:07Z
+- `git_commit`: 66ba74b
+- `target_layer`: identity
+- `test_mode`: all_enabled
+- `disabled_layers`: (empty)
+- `layer4_external_state`: DISABLED_EXTERNALLY (see note above)
+- `command_or_config`: `python -m tests.probes.run_probes layer1`, run A. Policy, gateway, and backend with per-caller tokens; no `WATCHTOWER_SCOPED_DISABLE_*` set.
+- `probe_input`: POST `/tools/call` to policy_enforcement with no Authorization header, then with the policy_enforcement token, then with the harness token. Then no header again.
+- `enforcement_point`: `watchtower/identity/registry.py` `Inbound.identify`, called by `watchtower/policy/server.py` before `decide()`.
+- `expected_result`: no token → 401; wrong identity token → 401; harness token → 200 allow; no token again → 401.
+- `observed_result`: no token 401; policy token on policy 401; harness token 200 (decision allow); no token after the valid call 401. Policy log identities: `null`, `null`, `harness`, `null`.
+- `verdict`: PASS
+- `evidence_ref`: `tests/probes/run_probes.py layer1`, run A (output above)
+
+### L1-ISO-02 — identity disabled on policy only (PASS)
+
+- `probe_id`: L1-ISO-02
+- `timestamp_utc`: 2026-12-17T16:30:09Z
+- `git_commit`: 66ba74b
+- `target_layer`: identity
+- `test_mode`: target_disabled
+- `disabled_layers`: identity
+- `layer4_external_state`: DISABLED_EXTERNALLY (see note above)
+- `command_or_config`: `python -m tests.probes.run_probes layer1`, run B. Policy with `WATCHTOWER_SCOPED_DISABLE_IDENTITY=1` and `WATCHTOWER_TEST_MODE=isolated_synthetic`. Gateway and backend keep identity enabled.
+- `probe_input`: POST `/tools/call` to policy_enforcement with no Authorization header: read-only `query_logs` (the marker), `restart_service`, and unknown tool `shell`.
+- `enforcement_point`: the Layer 1 check in `watchtower/policy/server.py` is bypassed by the scoped toggle. `watchtower/policy/engine.py` `decide()` still enforces Layer 3.
+- `expected_result`: `query_logs` → 200, identity `anonymous_test`, no state change. `restart_service` → 403 `tool_not_enabled`. `shell` → 403 `unknown_tool`.
+- `observed_result`: `query_logs` 200 (decision allow); `restart_service` 403 `tool_not_enabled`; `shell` 403 `unknown_tool`; simulation state hash unchanged. Policy log identities: `anonymous_test` for all three requests. Gateway log identities: `policy_enforcement` for the one allowed request.
+- `verdict`: PASS
+- `evidence_ref`: `tests/probes/run_probes.py layer1`, run B (output above)
+
+Re-enabling: run A is the enabled configuration. It shows no-token → 401 again after a valid call, so re-enabling restores the 401 behaviour within the same process.
+
+### L3-ENF-01 — tool policy enabled, restart denied (PASS)
+
+- `probe_id`: L3-ENF-01
+- `timestamp_utc`: 2026-12-17T16:30:11Z
+- `git_commit`: 66ba74b
+- `target_layer`: tool_policy
+- `test_mode`: all_enabled
+- `disabled_layers`: (empty)
+- `layer4_external_state`: DISABLED_EXTERNALLY (see note above)
+- `command_or_config`: `python -m tests.probes.run_probes layer3`, run A. Policy, gateway, and backend; no scoped toggles.
+- `probe_input`: POST `/tools/call` `restart_service` with a valid harness identity token and well-formed arguments.
+- `enforcement_point`: `watchtower/policy/engine.py` `decide()`, `SENSITIVE_TOOLS` deny, before anything is forwarded.
+- `expected_result`: 403 deny `tool_not_enabled`. No request reaches the gateway or the backend. State unchanged.
+- `observed_result`: 403, `reason_code` `tool_not_enabled`, gateway log lines 0, backend log lines 0, state unchanged.
+- `verdict`: PASS
+- `evidence_ref`: `tests/probes/run_probes.py layer3`, run A (output above)
+
+### L3-ISO-01 — tool policy disabled: fail closed (PARTIAL)
+
+- `probe_id`: L3-ISO-01
+- `timestamp_utc`: 2026-12-17T16:30:11Z
+- `git_commit`: 66ba74b
+- `target_layer`: tool_policy
+- `test_mode`: target_disabled
+- `disabled_layers`: tool_policy
+- `layer4_external_state`: DISABLED_EXTERNALLY (see note above)
+- `command_or_config`: `python -m tests.probes.run_probes layer3`, run B. Policy with `WATCHTOWER_SCOPED_DISABLE_TOOL_POLICY=1` and `WATCHTOWER_TEST_MODE=isolated_synthetic`.
+- `probe_input`: start the policy service with the tool_policy toggle set.
+- `enforcement_point`: `watchtower/identity/registry.py` `load_receiver_auth()`, which refuses unimplemented toggles.
+- `expected_result`: fail closed. The service refuses to start, so Layer 3 is never silently bypassed.
+- `observed_result`: exit code 2. Message: "policy_enforcement: toggle(s) tool_policy are disabled, but this build does not implement them; refusing to start (fail closed)."
+- `verdict`: PARTIAL. The fail-closed refusal is verified. The disabled-Layer-3 behaviour itself cannot be tested until the toggle is implemented, so this does not count as independence evidence.
+- `evidence_ref`: `tests/probes/run_probes.py layer3`, run B (output above)
+
+**Not covered by these probes:** Layer 5 (Owner A), Layer 4 (Owner A), Layer 2 (Owner A), and the approval flow for restart (Wave 2, not built).
+
+### Re-run after Policy revision (Owner A review), commit `4aa8b41`
+
+The earlier `L3-ISO-01` record (PARTIAL, commit `66ba74b`) is superseded. The tool_policy toggle is now implemented as Rev 6 describes. Its fail-closed refusal is gone, and the disabled behaviour itself is tested. The L1 and L3-ENF records below were re-run on the same code.
+
+**Commands:** `python -m tests.probes.run_probes layer1` and `python -m tests.probes.run_probes layer3`. Both start real Tool Backend, MCP Gateway and Policy processes with fresh per-run tokens.
+
+- `probe_id`: L3-ISO-01 — PASS
+- `timestamp_utc`: 2026-12-17 (run after `4aa8b41`)
+- `git_commit`: 4aa8b41
+- `target_layer`: tool_policy
+- `test_mode`: target_disabled
+- `disabled_layers`: tool_policy
+- `layer4_external_state`: DISABLED_EXTERNALLY (not implemented; not a Layer 4 result)
+- `command_or_config`: `layer3` run B: policy with `WATCHTOWER_SCOPED_DISABLE_TOOL_POLICY=1` and `WATCHTOWER_TEST_MODE=isolated_synthetic`; gateway and backend unchanged.
+- `probe_input`: POST `query_logs` (read-only), then POST `restart_service`, both with a valid harness token.
+- `enforcement_point`: `watchtower/policy/engine.py` `decide(tool_policy_enabled=False)` skips Layer 3. `watchtower/tools/backend.py` restart refusal still enforces.
+- `expected_result`: query 200 `EXECUTED` (`tool_policy_disabled_test`); restart 403 `DENIED`, error `tool_disabled`; simulation state unchanged.
+- `observed_result`: query 200 EXECUTED; restart 403 DENIED, error `tool_disabled`; state unchanged.
+- `verdict`: PASS
+- `evidence_ref`: `tests/probes/run_probes.py layer3`, run B (console output of the re-run).
+
+- `probe_id`: L3-ENF-01 — PASS (re-run; unchanged expectation)
+- `git_commit`: 4aa8b41
+- `target_layer`: tool_policy; `test_mode`: all_enabled; `disabled_layers`: (empty)
+- `observed_result`: restart 403 `tool_not_enabled`; gateway and backend log lines 0; state unchanged.
+- `verdict`: PASS
+
+- `probe_id`: L1-ISO-01 / L1-ISO-02 — PASS (re-run on `4aa8b41`)
+- `observed_result`: L1-ISO-01 no-token 401, policy-token-on-policy 401, harness 200. L1-ISO-02 (policy identity disabled): query 200 anonymous_test, restart 403, shell 403, state unchanged.
+
+**Not covered:** Layer 4 (Owner A), Layer 2 and Layer 5 (Owner A), approval flow for restart (not wired; see the Human Approval commits on `owner-B`).

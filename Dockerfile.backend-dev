@@ -1,0 +1,17 @@
+# Owner B backend-dev image: one stdlib-only Python image for the Watchtower services.
+# Used only by compose.backend-dev.yaml (isolated local development/testing).
+# Stdlib only: no third-party dependencies to install.
+FROM python:3.13-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app
+
+WORKDIR /app
+COPY watchtower /app/watchtower
+
+# Non-root user. Runtime folders are created here so named volumes inherit app ownership.
+RUN useradd --create-home --uid 10001 app \
+ && mkdir -p /app/watchtower/simulation/runtime /app/watchtower/monitoring/runtime \
+ && chown -R app:app /app/watchtower/simulation/runtime /app/watchtower/monitoring/runtime
+USER app
