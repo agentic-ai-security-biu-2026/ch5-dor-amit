@@ -159,12 +159,15 @@ class StartupToggleTests(unittest.TestCase):
             load_receiver_auth("mcp_gateway", self.gateway_env(WATCHTOWER_SCOPED_DISABLE_TOOL_POLICY="1",
                                                                **TEST_MODE))
 
-    def test_unimplemented_layer_toggle_is_refused_on_policy(self) -> None:
-        # tool_policy is in scope for policy_enforcement but not implemented in this build.
+    def test_tool_policy_toggle_loads_on_policy_only_in_test_mode(self) -> None:
+        # Rev 6: tool_policy is implemented for policy_enforcement in isolated test mode.
         env = {"WATCHTOWER_TOKEN_HARNESS": A, "WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": B,
                "WATCHTOWER_SCOPED_DISABLE_TOOL_POLICY": "1", **TEST_MODE}
+        inbound, outbound = load_receiver_auth("policy_enforcement", env)
+        self.assertEqual(outbound, B)
         with self.assertRaises(IdentityConfigError):
-            load_receiver_auth("policy_enforcement", env)
+            load_receiver_auth("policy_enforcement",
+                               {k: v for k, v in env.items() if k != "WATCHTOWER_TEST_MODE"})
 
 
 class TokenGeneratorTests(unittest.TestCase):

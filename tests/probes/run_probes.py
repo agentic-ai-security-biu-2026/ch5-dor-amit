@@ -42,9 +42,9 @@ from watchtower.simulation.service import SimulationState
 
 REPO = Path(__file__).resolve().parents[2]
 STATE_FILE = SimulationState().state_file
-QUERY = {"incident_id": "inc-probe-01", "tool": "query_logs",
+QUERY = {"call_id": "call-probe-01", "incident_id": "inc-probe-01", "tool": "query_logs",
          "args": {"service": "payment-worker", "limit": 1}}
-RESTART = {"incident_id": "inc-probe-01", "tool": "restart_service",
+RESTART = {"call_id": "call-probe-01", "incident_id": "inc-probe-01", "tool": "restart_service",
            "args": {"service": "payment-worker", "reason": "probe", "incident_id": "inc-probe-01",
                     "evidence_ref": "probe"}}
 
@@ -229,7 +229,7 @@ def probe_layer1() -> dict:
         before = state_hash()
         anon = post(s["policy_url"], QUERY, None)
         restart_no_token = post(s["policy_url"], RESTART, None)
-        shell_no_token = post(s["policy_url"], {"incident_id": "inc-probe-01", "tool": "shell",
+        shell_no_token = post(s["policy_url"], {"call_id": "call-probe-01", "incident_id": "inc-probe-01", "tool": "shell",
                                                 "args": {"service": "payment-worker"}}, None)
         after = state_hash()
         policy_entries = identity_lines(s["logs"]["policy"])
@@ -323,38 +323,52 @@ def probe_layer3() -> dict:
         evidence_ref="tests/probes/run_probes.py layer3, run A (output in TRACE.md)",
     ))
 
-    # Run B: tool_policy disabled. The contract says Layer 3 may be disabled in a controlled
-    # test, but this build does not implement that toggle. The service must refuse to start.
-    env = {**base_env(), "POLICY_PORT": str(free_port()), "GATEWAY_URL": "http://127.0.0.1:9",
-           "WATCHTOWER_TOKEN_HARNESS": secrets.token_hex(32),
-           "WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": secrets.token_hex(32),
-           "WATCHTOWER_SCOPED_DISABLE_TOOL_POLICY": "1", "WATCHTOWER_TEST_MODE": "isolated_synthetic"}
-    result = subprocess.run([sys.executable, "-m", "watchtower.policy"], cwd=REPO, env=env,
-                            capture_output=True, text=True, timeout=30)
-    evidence["runs"]["tool_policy_disabled"] = {
-        "exit_code": result.returncode,
-        "message": result.stderr.strip().splitlines()[-1] if result.stderr.strip() else "",
-    }
-    refused = result.returncode == 2 and "refusing to start" in result.stderr
+    # Run B: tool_policy disabled (Rev 6 test mode). Policy skips its authorization checks, so the
+    # read-only query is forwarded. restart_service is still refused downstream: the gateway forwards
+    # it, the Tool Backend returns tool_disabled, and state must not change.
+    with stack(lambda t: {"WATCHTOWER_TOKEN_HARNESS": t["HARNESS"],
+                          "WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": t["POLICY"],
+                          "WATCHTOWER_SCOPED_DISABLE_TOOL_POLICY": "1",
+                          "WATCHTOWER_TEST_MODE": "isolated_synthetic"}) as s:
+        q_status, q_body = post(s["policy_url"], QUERY, s["tokens"]["HARNESS"])
+        before = state_hash()
+        r_status, r_body = post(s["policy_url"], RESTART, s["tokens"]["HARNESS"])
+        after = state_hash()
+        evidence["runs"]["tool_policy_disabled"] = {
+            "query_status": q_status,
+            "query_outcome": q_body.get("outcome"),
+            "query_reason": q_body.get("reason_code"),
+            "restart_status": r_status,
+            "restart_outcome": r_body.get("outcome"),
+            "restart_error": (r_body.get("error") or {}).get("code"),
+            "state_unchanged": before == after,
+            "gateway_log_lines": len(identity_lines(s["logs"]["gateway"])),
+            "backend_log_lines": len(identity_lines(s["logs"]["backend"])),
+        }
+    d = evidence["runs"]["tool_policy_disabled"]
+    disabled_ok = (d["query_status"] == 200 and d["query_outcome"] == "EXECUTED"
+                   and d["query_reason"] == "tool_policy_disabled_test"
+                   and d["restart_status"] == 403 and d["restart_outcome"] == "DENIED"
+                   and d["restart_error"] == "tool_disabled" and d["state_unchanged"])
     records.append(record(
         probe_id="L3-ISO-01",
         target_layer=LayerId.TOOL_POLICY,
         test_mode=ProbeTestMode.TARGET_DISABLED,
         disabled_layers="tool_policy",
-        command_or_config="python -m tests.probes.run_probes layer3 (run B: policy with "
+        command_or_config="python -m tests.probes.run_probes layer3 (run B: policy, gateway, backend with "
                           "WATCHTOWER_SCOPED_DISABLE_TOOL_POLICY=1 and WATCHTOWER_TEST_MODE=isolated_synthetic)",
-        probe_input="start the policy service with the tool_policy toggle set",
-        enforcement_point="watchtower/identity/registry.py load_receiver_auth(): unimplemented-toggle refusal",
-        expected_result="fail closed: the service refuses to start (no silent bypass of Layer 3)",
-        observed_result=f"exit {result.returncode}; "
-                        f"{evidence['runs']['tool_policy_disabled']['message']}",
-        # PARTIAL: the fail-closed refusal is verified, but the disabled-Layer-3 behaviour itself
-        # cannot be exercised until the toggle is implemented.
-        verdict=ProbeVerdict.PARTIAL if refused else ProbeVerdict.FAIL,
+        probe_input="POST query_logs (read-only) then restart_service, valid harness token",
+        enforcement_point="watchtower/policy/engine.py decide(tool_policy_enabled=False) skips Layer 3; "
+                          "tool_backend restart refusal still enforces",
+        expected_result="query forwarded and executed; restart forwarded but refused by tool_backend "
+                        "(403 tool_disabled, outcome DENIED); state unchanged",
+        observed_result=json.dumps({k: d[k] for k in ("query_status", "query_outcome", "restart_status",
+                                                      "restart_outcome", "restart_error", "state_unchanged")}),
+        verdict=ProbeVerdict.PASS if disabled_ok else ProbeVerdict.FAIL,
         evidence_ref="tests/probes/run_probes.py layer3, run B (output in TRACE.md)",
     ))
 
-    evidence["enabled_ok"] = enabled_ok
+    evidence["enabled_ok"] = enabled_ok and disabled_ok
     evidence["records"] = records
     return evidence
 

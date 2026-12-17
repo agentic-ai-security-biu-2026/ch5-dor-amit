@@ -35,9 +35,9 @@ CALL_EDGES: Mapping[str, tuple[str, ...]] = MappingProxyType({
     "oncall_engineer": ("approval_interface",),
 })
 
-# Toggles this build actually implements. Any other disabled layer on these services
-# (e.g. tool_policy on policy_enforcement) is refused at startup instead of silently ignored.
-IMPLEMENTED_TOGGLES = frozenset({LayerId.IDENTITY})
+# Toggles this build actually implements. tool_policy is in scope only for policy_enforcement
+# (scope is enforced by load_service_toggles). Any other disabled layer is refused at startup.
+IMPLEMENTED_TOGGLES = frozenset({LayerId.IDENTITY, LayerId.TOOL_POLICY})
 
 
 class IdentityConfigError(RuntimeError):
