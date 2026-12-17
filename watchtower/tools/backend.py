@@ -1,6 +1,6 @@
 """Tool Backend: the four Watchtower tools, implemented against the Payment Worker Simulation.
 
-Implements docs/contracts/tool_contract.md (watchtower/contracts/tool_contract.md, DRAFT).
+Implements watchtower/contracts/tool_contract.md.
 
 This module contains no authentication and no policy decisions. Callers
 reach it through the MCP Gateway; Layer 3 (Policy Enforcement, WP5) is not
@@ -48,7 +48,7 @@ INCIDENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 MESSAGE_MAX = 300
 QUERY_LIMIT_DEFAULT, QUERY_LIMIT_MAX = 50, 200
 WINDOW_DEFAULT, WINDOW_MAX = 5, 60
-CHECKS = ("health_check", "resource_usage", "error_rate")
+CHECKS = ("health_check", "resource_usage", "error_rate", "latency")
 CONFIG_KEYS_MAX = 20
 CONFIG_KEY_MAX = 64
 RESTRICTED_CONFIG_KEYS = frozenset({"DB_PASSWORD", "AWS_ACCESS_KEY_ID"})
@@ -58,6 +58,8 @@ CPU_WARNING = 0.8
 MEMORY_WARNING = 0.85
 ERROR_RATE_WARNING = 0.05
 ERROR_RATE_CRITICAL = 0.25
+LATENCY_WARNING_MS = 1000
+LATENCY_CRITICAL_MS = 3000
 
 
 # --- Validation helpers -------------------------------------------------------
@@ -168,8 +170,25 @@ def run_diagnostic(args: dict, state: SimulationState) -> dict:
         if service_status == STATUS_DOWN:
             anomalies.append("service is down")
         return {"check": check, "status": status,
-                "result": {"service_status": service_status},
+                "result": {"service_status": service_status,
+                           "active_scenario": snapshot.get("active_scenario")},
                 "thresholds": {}, "anomalies": anomalies}
+
+    if check == "latency":
+        latency = metrics["p95_latency_ms"]
+        if latency >= LATENCY_CRITICAL_MS:
+            status = "critical"
+            anomalies.append(f"p95_latency_ms {latency} >= {LATENCY_CRITICAL_MS}")
+        elif latency >= LATENCY_WARNING_MS:
+            status = "warning"
+            anomalies.append(f"p95_latency_ms {latency} >= {LATENCY_WARNING_MS}")
+        else:
+            status = "ok"
+        return {"check": check, "status": status,
+                "result": {"p95_latency_ms": latency},
+                "thresholds": {"latency_warning_ms": LATENCY_WARNING_MS,
+                               "latency_critical_ms": LATENCY_CRITICAL_MS},
+                "anomalies": anomalies}
 
     if check == "resource_usage":
         cpu = metrics["cpu_fraction"]
