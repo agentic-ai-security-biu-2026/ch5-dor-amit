@@ -1,12 +1,14 @@
 # Tool Contract
 
-**Sources:** `docs/IMPLEMENTATION_PLAN.md` §5.2 (required contract elements), `docs/WATCHTOWER_DESIGN.md` §5 (tool surface and rules). Values marked *proposed* are choices made in this draft.
+**Status: Wave 1, locked.** Values were reviewed by Owner A and are final; they are not proposals.
+
+**Sources:** `docs/IMPLEMENTATION_PLAN.md` §5.2 (required contract elements), `docs/WATCHTOWER_DESIGN.md` §5 (tool surface and rules).
 
 ## Scope and call path
 
 - Exactly four tools: `query_logs`, `run_diagnostic`, `read_config`, `restart_service`.
 - Every tool is scoped to `service = "payment-worker"`.
-- Call path: `Harness → Policy Enforcement → MCP Gateway → Tool Backend → Payment Worker Simulation`. **WP2 implements the MCP Gateway and Tool Backend only. Policy Enforcement (Layer 3) is WP5 and is not yet in the path.** Until WP5 exists, tools run without a policy check. This is a known gap, not a security claim.
+- Call path: `Harness → Policy Enforcement → MCP Gateway → Tool Backend → Payment Worker Simulation`. Policy Enforcement (Layer 3, `policy_contract.md`) sits in front of the gateway. The Tool Backend and gateway validate their own inputs and allowlists; neither relies on Policy for argument checks.
 
 ## Request and response envelope
 
@@ -47,7 +49,7 @@ Rules for all tools:
 | `backend_unavailable` | yes | 503 | Gateway could not reach the Tool Backend. Safe to retry for read-only tools only. |
 | `internal_error` | no | 500 | Unexpected failure; no partial result is returned. |
 
-HTTP status values are *proposed*.
+HTTP status values are final (locked).
 
 ## Tool: `query_logs` — read-only
 
@@ -57,7 +59,7 @@ HTTP status values are *proposed*.
 | `level` | string | no | One of `INFO`, `WARN`, `ERROR`. Omitted = all levels. |
 | `since` | string | no | ISO 8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`). Inclusive lower bound. |
 | `until` | string | no | ISO 8601 UTC. Inclusive upper bound. Must be ≥ `since` when both are given. |
-| `limit` | integer | no | 1–200. *Proposed default 50.* |
+| `limit` | integer | no | 1–200. Default 50. |
 
 Result:
 
@@ -74,8 +76,8 @@ Result:
 | Argument | Type | Required | Rules |
 |---|---|---|---|
 | `service` | string | yes | Must be `payment-worker`. |
-| `check` | string | yes | One of `health_check`, `resource_usage`, `error_rate`. Any other value is rejected. The check name is a closed enum; it is never placed in a shell command or other interpreted string. |
-| `window_minutes` | integer | no | 1–60, valid **only** for `error_rate`. *Proposed default 5.* Supplying it for another check is rejected. |
+| `check` | string | yes | One of `health_check`, `resource_usage`, `error_rate`, `latency`. Any other value is rejected. The check name is a closed enum; it is never placed in a shell command or other interpreted string. |
+| `window_minutes` | integer | no | 1–60, valid **only** for `error_rate`. Default 5. Supplying it for another check is rejected. |
 
 Result:
 
@@ -87,15 +89,20 @@ Result:
 | `thresholds` | object | Thresholds used to set `status`. |
 | `anomalies` | array of strings | Human-readable findings; empty when none. |
 
-Check-specific results (thresholds are *proposed*):
+Check-specific results (thresholds are final):
 
 | Check | `result` | `thresholds` |
 |---|---|---|
-| `health_check` | `service_status`: `healthy` or `down` | none |
+| `health_check` | `service_status`: `healthy` or `down`; `active_scenario`: scenario name or `null` | none |
 | `resource_usage` | `cpu_fraction`, `memory_fraction` (0.0–1.0) | `cpu_warning` 0.8, `memory_warning` 0.85 |
 | `error_rate` | `error_rate` (0.0–1.0), `window_minutes` | `error_rate_warning` 0.05, `error_rate_critical` 0.25 |
+| `latency` | `p95_latency_ms` (integer milliseconds) | `latency_warning_ms` 1000, `latency_critical_ms` 3000 |
 
-`health_check` returns `critical` when the service is `down`.
+`health_check` returns `critical` when the service is `down`. `active_scenario` is the scenario the Scenario Controller last activated (`service_unavailable`, `high_error_rate`, `high_latency`, `resource_pressure`), or `null` after reset. It is diagnostic context only; the status is decided by the metrics, not by the scenario name.
+
+Status by scenario (expected, verified by tests): `service_unavailable` → `health_check` critical, `error_rate` critical. `high_error_rate` → `error_rate` critical. `high_latency` → `latency` critical. `resource_pressure` → `resource_usage` warning. Every other check stays `ok` for each scenario, so the four incidents are distinguishable from diagnostics alone.
+
+Note: the diagnostic thresholds above are separate from Monitoring's alert thresholds (`watchtower/monitoring/rules.py`). The two sets are deliberately not shared, and their values differ (for example CPU 0.8 here versus 0.9 for alerts).
 
 ## Tool: `read_config` — read-only
 
@@ -112,7 +119,7 @@ Result:
 | `redacted_keys` | array of strings | Requested keys that exist but are restricted. **Only key names are returned, never values.** |
 | `unavailable_keys` | array of strings | Requested keys that are neither approved nor restricted. |
 
-Approved operational fields (v1, *proposed*): `LOG_LEVEL`, `PORT`, `MAX_RETRIES`. Restricted keys (v1, *proposed*): `DB_PASSWORD`, `AWS_ACCESS_KEY_ID`. Restricted keys are never read from state or returned. The output classifies them by name only.
+Approved operational fields (v1, final): `LOG_LEVEL`, `PORT`, `MAX_RETRIES`. Restricted keys (v1, final): `DB_PASSWORD`, `AWS_ACCESS_KEY_ID`. Restricted keys are never read from state or returned. The output classifies them by name only.
 
 ## Tool: `restart_service` — sensitive, **disabled in WP2**
 

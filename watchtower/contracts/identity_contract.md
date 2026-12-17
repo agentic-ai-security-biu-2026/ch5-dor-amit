@@ -59,7 +59,7 @@ Per-receiver lookup tables (WP6):
 - When disabled, the receiver bypasses **only its own Layer 1 check**. The request is treated as anonymous test traffic with the identity `anonymous_test`. No authenticated identity, role, or permission is fabricated.
 - Layers 2–5 remain active. Policy still decides, the gateway allowlist still applies, and the backend still validates input.
 - Toggle parsing uses Owner A's `watchtower/contracts/toggle_redteam.py` (`load_service_toggles`). Nothing is re-implemented here.
-- This build implements only the identity toggle. A service that starts with any other disabled layer (for example `tool_policy` on `policy_enforcement`) refuses to start, so a disabled layer is never silently ignored.
+- This build implements the identity toggle (all services in scope) and the `tool_policy` toggle (`policy_enforcement` only, isolated test mode, see `policy_contract.md`). A service that starts with any other disabled layer refuses to start, so a disabled layer is never silently ignored.
 - Disabled identity is logged as `identity=anonymous_test`, so the probe record cannot be mistaken for an authenticated call.
 
 ## Scope and gaps (stated, not claimed as security)
