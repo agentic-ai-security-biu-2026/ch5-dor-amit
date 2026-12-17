@@ -81,12 +81,12 @@ Only after check 11 succeeds may Policy forward the request. Any failure, timeou
 
 Approval Interface (`approval_interface`):
 
-- `POST /approvals` (approver identity required): create a decision for a pending restart request. Body: `{incident_id, service, action, action_binding, decision}`. Returns the record.
+- `POST /approvals` (approver identity required): create a decision for a pending restart request. Body: `{incident_id, service, action, args, decision}`. The Approval Interface computes `action_binding` itself from `args` (section 3); a client-supplied binding is not accepted. Returns the record.
 - `POST /approvals/<approval_id>/consume`: called only by `policy_enforcement`. Performs checks 2–8 and the atomic consume in section 6. Returns the record or a deny reason.
 
 Policy's `restart_service` request stays in the existing shape from `policy_contract.md` and gains one optional field, `approval_id`. The field is only read after check 1 passes.
 
-**Identity edge needed (Wave 2, not yet in code):** `policy_enforcement → approval_interface` must be added to `CALL_EDGES` in `watchtower/identity/registry.py` with its own token, and `approval_interface` gets an inbound table for `policy_enforcement`. This is a planned change and is not implemented in this draft.
+**Identity edge (implemented, standalone):** `policy_enforcement → approval_interface` is in `CALL_EDGES` in `watchtower/identity/registry.py`. It uses the existing `WATCHTOWER_TOKEN_POLICY_ENFORCEMENT` token (the same token Policy uses for MCP Gateway); no new token. `approval_interface` accepts `oncall_engineer` on `POST /approvals` and `policy_enforcement` on `/check` and `/consume`. Policy does not call `approval_interface` yet; nothing in Policy's `restart_service` path uses it.
 
 ## 9. Audit
 
