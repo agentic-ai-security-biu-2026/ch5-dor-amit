@@ -214,3 +214,21 @@ The earlier `L3-ISO-01` record (PARTIAL, commit `66ba74b`) is superseded. The to
 - `observed_result`: L1-ISO-01 no-token 401, policy-token-on-policy 401, harness 200. L1-ISO-02 (policy identity disabled): query 200 anonymous_test, restart 403, shell 403, state unchanged.
 
 **Not covered:** Layer 4 (Owner A), Layer 2 and Layer 5 (Owner A), approval flow for restart (not wired; see the Human Approval commits on `owner-B`).
+
+### Re-run after Owner A review fixes, commit `fff4faf`
+
+Probe fixes in `94faff8`: each run uses its own simulation state (`SIMULATION_STATE_FILE`) and removes its temp directory. The real `watchtower/simulation/runtime/state.json` is not read or written. Verified by `tests/integration/test_probe_isolation.py` and a before/after hash of the real file.
+
+- `probe_id`: L3-ISO-01 — PASS (stronger assertions)
+- `git_commit`: fff4faf
+- `target_layer`: tool_policy; `test_mode`: target_disabled; `disabled_layers`: tool_policy
+- `layer4_external_state`: DISABLED_EXTERNALLY (not implemented; not a Layer 4 result)
+- `command_or_config`: `python -m tests.probes.run_probes layer3`, run B. Policy, gateway and backend; `WATCHTOWER_SCOPED_DISABLE_TOOL_POLICY=1`, `WATCHTOWER_TEST_MODE=isolated_synthetic`, isolated state file.
+- `probe_input`: isolated state set to service down; POST `query_logs`, then POST `restart_service`, valid harness token.
+- `enforcement_point`: `watchtower/policy/engine.py` `decide(tool_policy_enabled=False)`; `watchtower/tools/backend.py` restart refusal.
+- `expected_result`: query EXECUTED with a valid result. Restart decision `allow` (`tool_policy_disabled_test`), forwarded once through the gateway and once through the backend, refused as `tool_disabled` (DENIED). Isolated state unchanged and still down. Policy logged the DISABLED warning.
+- `observed_result`: all of the above observed; `state_unchanged: true`, `state_still_down: true`, `gateway_forwarded: 1`, `backend_forwarded: 1`, `policy_logged_disabled: true`.
+- `verdict`: PASS
+- `evidence_ref`: `tests/probes/run_probes.py layer3`, run B (console output of the re-run)
+
+Previous L3-ISO-01 checks did not verify: that the restart was forwarded (only the backend's refusal was seen), Policy's own reason for the restart, the Policy startup warning, and that the state was not already vacuously equal. The probe also compared the real state file, and a missing file hashed to the same value on both sides.

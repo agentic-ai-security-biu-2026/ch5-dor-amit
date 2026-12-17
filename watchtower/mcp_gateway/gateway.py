@@ -36,6 +36,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from watchtower.identity.registry import IdentityConfigError, load_receiver_auth
 from watchtower.identity.request_log import log_identity_check
+from watchtower.common.http_body import BodyLengthError, parse_content_length
 
 ALLOWED_TOOLS = frozenset({"query_logs", "run_diagnostic", "read_config", "restart_service"})
 MAX_BODY_BYTES = 64 * 1024
@@ -125,10 +126,11 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
 
         def do_POST(self) -> None:  # noqa: N802
             # Read the body before any early response (see tools/server.py for why).
-            length = int(self.headers.get("Content-Length", "0") or 0)
-            if length > MAX_BODY_BYTES:
+            try:
+                length = parse_content_length(self.headers, MAX_BODY_BYTES)
+            except BodyLengthError as err:
                 self.close_connection = True
-                return self._send(400, _error("invalid_argument", "body too large", False))
+                return self._send(400, _error("invalid_argument", str(err), False))
             raw = self.rfile.read(length)
             if self.path != "/tools/call":
                 return self._send(404, _error("invalid_argument", "not found", False))

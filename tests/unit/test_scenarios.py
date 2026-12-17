@@ -48,10 +48,15 @@ class ScenarioControllerTests(unittest.TestCase):
                 changed = {k for k in BASELINE_METRICS if metrics[k] != BASELINE_METRICS[k]}
                 self.assertEqual(changed, expected_changes[name])
 
-    def test_activation_is_deterministic_for_the_same_timestamp(self) -> None:
+    def test_activation_content_is_deterministic_but_each_activation_is_new(self) -> None:
+        # Same scenario and timestamp give the same content, but every activation gets its own id,
+        # so the monitor can tell a reactivation from the incident it already reported.
         first = activate(self.state, "high_latency", NOW)
         second = activate(self.state, "high_latency", NOW)
-        self.assertEqual(first, second)
+        strip = lambda d: {k: v for k, v in d.items() if k not in ("activation", "activation_seq")}
+        self.assertEqual(strip(first), strip(second))
+        self.assertNotEqual(first["activation"], second["activation"])
+        self.assertEqual(second["activation_seq"], first["activation_seq"] + 1)
 
     def test_switching_scenarios_does_not_mix_leftovers(self) -> None:
         activate(self.state, "resource_pressure", NOW)

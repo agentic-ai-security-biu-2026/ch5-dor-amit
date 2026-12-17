@@ -12,6 +12,7 @@ open incident, so the highest-priority condition is reported.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 from watchtower.simulation.service import STATUS_DOWN
@@ -31,8 +32,11 @@ class Finding:
 
 
 def _number(metrics: dict, key: str) -> float | None:
+    """A finite number, or None. NaN and Infinity count as unavailable and never trigger a rule."""
     value = metrics.get(key)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value):
         return None
     return float(value)
 
@@ -48,6 +52,8 @@ def evaluate(snapshot: dict) -> Finding | None:
         )
 
     metrics = snapshot.get("metrics", {})
+    if not isinstance(metrics, dict):
+        return None
 
     error_rate = _number(metrics, "error_rate")
     if error_rate is not None and error_rate >= ERROR_RATE_THRESHOLD:
