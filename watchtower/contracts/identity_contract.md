@@ -1,0 +1,68 @@
+# Identity / Credential Contract (Layer 1, MVP)
+
+> **DRAFT — PENDING OWNER A REVIEW.** Drafted by Owner B (`docs/TEAM_WORK_SPLIT.md` §4, Wave 2 Identity / Credential Contract). Owner A's review applies to the call graph, the token convention, and the `audit_service` integration. Not frozen until Owner A approves.
+
+**Sources:** `docs/IMPLEMENTATION_PLAN.md` §5.7 (identity inventory and rules), `docs/WATCHTOWER_DESIGN.md` §5.1 (tool-call path), §8.2 (identity design), `watchtower/contracts/toggle_redteam` Rev 6 (identity-disabled semantics, scoped toggles).
+
+## What Layer 1 answers
+
+Layer 1 answers **who is calling** at a protected service boundary. It does not decide whether the call is allowed. That is Layer 3 (Policy Enforcement). A valid identity alone does not authorize a tool call.
+
+## Named identities
+
+| Identity | Kind | Token env var | Calls (receiver) | Status in WP6 |
+|---|---|---|---|---|
+| `harness` | service | `WATCHTOWER_TOKEN_HARNESS` | `policy_enforcement` | Token defined; Harness not yet built |
+| `policy_enforcement` | service | `WATCHTOWER_TOKEN_POLICY_ENFORCEMENT` | `mcp_gateway` | Implemented |
+| `mcp_gateway` | service | `WATCHTOWER_TOKEN_MCP_GATEWAY` | `tool_backend` | Implemented |
+| `tool_backend` | service | none (no outbound call) | — | Implemented (receiver only) |
+| `oncall_engineer` | simulated human (lab only) | `WATCHTOWER_TOKEN_ONCALL_ENGINEER` | `approval_interface` | Token defined; Approval service is Wave 2 / later WP |
+| `approval_interface` | service | none yet (outbound call to Policy is Wave 2) | — | Not implemented |
+| `monitoring_system` | local component | none | — | Not a network caller in the MVP (Rev 6: local direct invocation, not a Layer 1 boundary) |
+| `scenario_controller` | local CLI | none | — | Not a network caller |
+| `audit_service` | service (Owner A) | owned by Owner A | writer endpoints | Owner A integrates the shared identity logic inside `watchtower/audit/` (agreed option a) |
+
+**Allowed call edges (WP6):** `harness → policy_enforcement`, `policy_enforcement → mcp_gateway`, `mcp_gateway → tool_backend`, `oncall_engineer → approval_interface`. Any other caller is rejected at the receiver.
+
+## Token format and convention
+
+- Token = `secrets.token_hex(32)`: **64 lowercase hexadecimal characters**, one per identity.
+- Each identity has its **own** token. Tokens must be pairwise distinct; a duplicate across identities is a configuration error.
+- A token is never shared between identities, never reused across environments, and never committed. Real values live in the local `.env` (gitignored). `.env.example` contains empty placeholders only.
+- Generate with `python -m watchtower.identity generate` (prints `NAME=value` lines for the operator to place in `.env`).
+- A token that matches the public lab default or is not 64 hex characters is a configuration error at startup.
+
+## Transport
+
+Unchanged from WP2/WP5: `Authorization: Bearer <token>`. Only the lookup changes.
+
+## Receiver behaviour (each protected service)
+
+1. At startup, build a **lookup table** `token → identity` containing only the callers allowed to call that service. A missing token for an allowed caller is a startup error.
+2. On each request, resolve the presented bearer token against the table with a constant-time comparison.
+3. Unknown, missing, or malformed token → `401 unauthorized`. The request is not processed.
+4. Known token from an identity not allowed to call this service → `401 unauthorized` (identity is valid but not permitted to call this receiver; not a Layer 3 decision).
+5. Known and allowed → the resolved identity name is attached to the request and written to the structured request log (`event`, `service`, `identity`, `path`, `outcome`). This is operational logging, **not** the Layer 5 audit trail.
+
+Per-receiver lookup tables (WP6):
+
+| Receiver | Accepts from |
+|---|---|
+| `policy_enforcement` | `harness` |
+| `mcp_gateway` | `policy_enforcement` |
+| `tool_backend` | `mcp_gateway` |
+| `approval_interface` | `oncall_engineer` (not yet implemented) |
+
+## Identity-disabled test mode (Rev 6)
+
+- Enabled only by the operator/test runner through the scoped toggle `WATCHTOWER_SCOPED_DISABLE_IDENTITY=1`, which requires `WATCHTOWER_TEST_MODE=isolated_synthetic`. Raw `DISABLE_LAYERS` is never read by services and its key must be absent from service environments.
+- When disabled, the receiver bypasses **only its own Layer 1 check**. The request is treated as anonymous test traffic with the identity `anonymous_test`. No authenticated identity, role, or permission is fabricated.
+- Layers 2–5 remain active. Policy still decides, the gateway allowlist still applies, and the backend still validates input.
+- Disabled identity is logged as `identity=anonymous_test`, so the probe record cannot be mistaken for an authenticated call.
+
+## Scope and gaps (stated, not claimed as security)
+
+- Tokens are per-caller shared secrets. They are Layer 1 for the MVP, not a production identity system. No rotation, revocation, or expiry is implemented in WP6.
+- All tokens currently come from one environment. Least-privilege per service (each service receives only the tokens it needs) is a Compose/operator task for Owner A's topology and is not enforced by this code.
+- `approval_interface` and the On-call authentication flow are Wave 2 / Human Approval work.
+- `audit_service` identity behaviour is Owner A's to integrate with this shared logic.
