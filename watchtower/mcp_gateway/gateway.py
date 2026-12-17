@@ -4,39 +4,43 @@ Runs as its own process, separate from the Tool Backend and from Policy
 Enforcement. It keeps the lab stub's request shape (POST /tools/call with a
 bearer token and {tool, args}) so the lab client code stays compatible.
 
-What it does (WP2):
-  - authenticates the caller with GATEWAY_TOKEN (constant-time compare);
+What it does:
+  - authenticates the caller per identity (WP6): only identity policy_enforcement
+    is accepted; the bearer token is looked up in a table, never compared to one shared secret;
   - allows exactly the four Watchtower tool names (hard-coded, fail closed);
-  - forwards allowed calls to the Tool Backend with its own BACKEND_TOKEN;
+  - forwards allowed calls to the Tool Backend with its own identity token (mcp_gateway);
   - passes the backend envelope back unchanged.
 
 What it does NOT do (yet):
   - No policy decisions. Layer 3 Policy Enforcement (WP5) is not in the path.
-  - No caller identity beyond one shared bearer token. Layer 1 is WP6.
   - It does not use the lab stub (../lab/mcp-gateway-stub). That stub only echoes.
-    It never calls a backend, so it cannot front the Tool Backend.
 
 Environment:
-  GATEWAY_TOKEN       required; caller-facing bearer token (min 16 chars, not a public default).
-  BACKEND_TOKEN       required; token for the Tool Backend. Must differ from GATEWAY_TOKEN.
+  WATCHTOWER_TOKEN_POLICY_ENFORCEMENT  required (inbound caller token)
+  WATCHTOWER_TOKEN_MCP_GATEWAY         required (outbound token to the Tool Backend)
+  WATCHTOWER_SCOPED_DISABLE_IDENTITY=1 + WATCHTOWER_TEST_MODE=isolated_synthetic
+                                       test-only: anonymous test traffic, see identity_contract.md
   TOOL_BACKEND_URL    default http://127.0.0.1:8092
   MCP_GATEWAY_HOST    default 127.0.0.1
   MCP_GATEWAY_PORT    default 8091 (proposed; the lab stub already uses 8090)
 """
 from __future__ import annotations
 
-import hmac
 import json
+import logging
 import os
 import sys
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from watchtower.identity.registry import IdentityConfigError, load_receiver_auth
+from watchtower.identity.request_log import log_identity_check
+
 ALLOWED_TOOLS = frozenset({"query_logs", "run_diagnostic", "read_config", "restart_service"})
 MAX_BODY_BYTES = 64 * 1024
 BACKEND_TIMEOUT_SECONDS = 10
-PUBLIC_DEFAULT_TOKENS = frozenset({"lab-gateway-token", "changeme", ""})
+SERVICE = "mcp_gateway"
 
 
 class ConfigError(RuntimeError):
@@ -59,16 +63,13 @@ ERROR_STATUS = {
 
 def load_config(env: dict | None = None) -> dict:
     env = os.environ if env is None else env
-    gateway_token = env.get("GATEWAY_TOKEN", "")
-    backend_token = env.get("BACKEND_TOKEN", "")
-    for name, token in (("GATEWAY_TOKEN", gateway_token), ("BACKEND_TOKEN", backend_token)):
-        if token in PUBLIC_DEFAULT_TOKENS or len(token) < 16:
-            raise ConfigError(f"{name} is missing, too short (min 16 chars), or a public default.")
-    if gateway_token == backend_token:
-        raise ConfigError("GATEWAY_TOKEN and BACKEND_TOKEN must differ.")
+    try:
+        inbound, outbound_token = load_receiver_auth(SERVICE, env)
+    except IdentityConfigError as err:
+        raise ConfigError(str(err)) from err
     return {
-        "gateway_token": gateway_token,
-        "backend_token": backend_token,
+        "inbound": inbound,
+        "outbound_token": outbound_token,
         "backend_url": env.get("TOOL_BACKEND_URL", "http://127.0.0.1:8092").rstrip("/"),
         "host": env.get("MCP_GATEWAY_HOST", "127.0.0.1"),
         "port": int(env.get("MCP_GATEWAY_PORT", "8091")),
@@ -82,7 +83,7 @@ def forward_to_backend(config: dict, tool: str, args: dict) -> tuple[int, dict]:
         f"{config['backend_url']}/execute",
         data=body,
         headers={"Content-Type": "application/json",
-                 "Authorization": f"Bearer {config['backend_token']}"},
+                 "Authorization": f"Bearer {config['outbound_token']}"},
         method="POST",
     )
     try:
@@ -102,6 +103,8 @@ def forward_to_backend(config: dict, tool: str, args: dict) -> tuple[int, dict]:
 
 
 def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
+    inbound = config["inbound"]
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args: object) -> None:
             return
@@ -113,10 +116,6 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
-
-        def _authorized(self) -> bool:
-            header = self.headers.get("Authorization", "")
-            return hmac.compare_digest(header.encode(), f"Bearer {config['gateway_token']}".encode())
 
         def do_GET(self) -> None:  # noqa: N802
             if self.path == "/healthz":
@@ -133,7 +132,9 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
             raw = self.rfile.read(length)
             if self.path != "/tools/call":
                 return self._send(404, _error("invalid_argument", "not found", False))
-            if not self._authorized():
+            identity = inbound.identify(self.headers.get("Authorization"))
+            log_identity_check(SERVICE, self.path, identity)
+            if identity is None:
                 return self._send(401, _error("unauthorized", "unauthorized", False))
             try:
                 payload = json.loads(raw.decode("utf-8") or "{}")
@@ -162,6 +163,7 @@ def create_server(config: dict, host: str | None = None, port: int | None = None
 
 
 def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
     try:
         config = load_config()
     except ConfigError as err:

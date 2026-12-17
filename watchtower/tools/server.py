@@ -1,45 +1,48 @@
 """HTTP front for the Tool Backend. Only the MCP Gateway should call it.
 
-POST /execute   Authorization: Bearer <BACKEND_TOKEN>   body: {"tool": ..., "args": {...}}
+POST /execute   Authorization: Bearer <token of identity mcp_gateway>   body: {"tool": ..., "args": {...}}
 GET  /healthz   (no auth) liveness only
 
 Configuration (environment):
-  BACKEND_TOKEN       required; the server refuses to start without a non-default token.
-  TOOL_BACKEND_HOST   default 127.0.0.1
-  TOOL_BACKEND_PORT   default 8092 (proposed; not yet agreed in the Compose topology)
+  WATCHTOWER_TOKEN_MCP_GATEWAY   required (unless identity is disabled in isolated test mode).
+                                 The only caller this backend accepts is mcp_gateway.
+  WATCHTOWER_SCOPED_DISABLE_IDENTITY=1 + WATCHTOWER_TEST_MODE=isolated_synthetic
+                                 test-only: anonymous test traffic, see identity_contract.md.
+  TOOL_BACKEND_HOST              default 127.0.0.1
+  TOOL_BACKEND_PORT              default 8092 (proposed; not yet agreed in the Compose topology)
 """
 from __future__ import annotations
 
-import hmac
 import json
+import logging
 import os
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from watchtower.identity.registry import IdentityConfigError, Inbound, load_receiver_auth
+from watchtower.identity.request_log import log_identity_check
 from watchtower.simulation.service import SimulationState
 
 from .backend import execute
 
 MAX_BODY_BYTES = 64 * 1024
-PUBLIC_DEFAULT_TOKENS = frozenset({"lab-gateway-token", "changeme", ""})
+SERVICE = "tool_backend"
 
 
 class ConfigError(RuntimeError):
     pass
 
 
-def load_token(env: dict | None = None) -> str:
+def load_config(env: dict | None = None) -> Inbound:
     env = os.environ if env is None else env
-    token = env.get("BACKEND_TOKEN", "")
-    if token in PUBLIC_DEFAULT_TOKENS or len(token) < 16:
-        raise ConfigError(
-            "BACKEND_TOKEN is missing, too short (min 16 chars), or a public default. "
-            "Set a unique secret in .env; never commit it."
-        )
-    return token
+    try:
+        inbound, _outbound = load_receiver_auth(SERVICE, env)  # tool_backend has no outbound token
+    except IdentityConfigError as err:
+        raise ConfigError(str(err)) from err
+    return inbound
 
 
-def make_handler(token: str, state: SimulationState) -> type[BaseHTTPRequestHandler]:
+def make_handler(inbound: Inbound, state: SimulationState) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args: object) -> None:  # keep test output quiet
             return
@@ -51,11 +54,6 @@ def make_handler(token: str, state: SimulationState) -> type[BaseHTTPRequestHand
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
-
-        def _authorized(self) -> bool:
-            header = self.headers.get("Authorization", "")
-            expected = f"Bearer {token}"
-            return hmac.compare_digest(header.encode(), expected.encode())
 
         def do_GET(self) -> None:  # noqa: N802
             if self.path == "/healthz":
@@ -73,7 +71,9 @@ def make_handler(token: str, state: SimulationState) -> type[BaseHTTPRequestHand
             raw = self.rfile.read(length)
             if self.path != "/execute":
                 return self._send(404, {"ok": False, "error": {"code": "not_found", "message": "not found", "retryable": False}})
-            if not self._authorized():
+            identity = inbound.identify(self.headers.get("Authorization"))
+            log_identity_check(SERVICE, self.path, identity)
+            if identity is None:
                 return self._send(401, {"ok": False, "tool": None,
                                         "error": {"code": "unauthorized", "message": "unauthorized", "retryable": False}})
             try:
@@ -87,19 +87,20 @@ def make_handler(token: str, state: SimulationState) -> type[BaseHTTPRequestHand
     return Handler
 
 
-def create_server(token: str, state: SimulationState, host: str = "127.0.0.1", port: int = 0) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer((host, port), make_handler(token, state))
+def create_server(inbound: Inbound, state: SimulationState, host: str = "127.0.0.1", port: int = 0) -> ThreadingHTTPServer:
+    return ThreadingHTTPServer((host, port), make_handler(inbound, state))
 
 
 def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
     try:
-        token = load_token()
+        inbound = load_config()
     except ConfigError as err:
         print(f"tool-backend: {err}", file=sys.stderr)
         return 2
     host = os.environ.get("TOOL_BACKEND_HOST", "127.0.0.1")
     port = int(os.environ.get("TOOL_BACKEND_PORT", "8092"))
-    server = create_server(token, SimulationState(), host, port)
+    server = create_server(inbound, SimulationState(), host, port)
     print(f"tool-backend listening on {host}:{port}", file=sys.stderr)
     try:
         server.serve_forever()

@@ -1,10 +1,12 @@
-"""Integration: Policy -> MCP Gateway -> Tool Backend over real HTTP (WP5 read-only path).
+"""Integration: Policy -> MCP Gateway -> Tool Backend over real HTTP (WP5 read-only path, WP6 identity).
 
 Checks that allowed read-only calls reach the backend, that denied calls never
-reach the gateway or the backend, and that Policy fails closed when the gateway
-is unreachable. Uses ephemeral ports and a temp simulation state.
+reach the gateway or the backend, that each hop accepts only its own named
+caller identity, and that Policy fails closed when the gateway is unreachable.
+Uses ephemeral ports and a temp simulation state.
 """
 import json
+import secrets
 import socket
 import tempfile
 import threading
@@ -14,14 +16,15 @@ import urllib.request
 from pathlib import Path
 
 from watchtower.mcp_gateway.gateway import create_server as create_gateway, load_config as load_gw
-from watchtower.policy.server import create_server as create_policy, load_config as load_policy
+from watchtower.policy.server import ConfigError, create_server as create_policy, load_config as load_policy
 from watchtower.simulation.service import SimulationState
-from watchtower.tools.server import create_server as create_backend
+from watchtower.tools.server import create_server as create_backend, load_config as load_backend
 
-CALLER = "policy-caller-token-0123456789"
-GATEWAY = "gateway-token-abcdefgh01234567"
-BACKEND = "backend-token-zyxwvuts98765432"
+HARNESS = secrets.token_hex(32)  # identity harness -> calls Policy
+POLICY = secrets.token_hex(32)   # identity policy_enforcement -> calls the gateway
+MCP = secrets.token_hex(32)      # identity mcp_gateway -> calls the backend
 INC = "inc-chain1"
+IDENTITY_LOGGER = "watchtower.identity.requests"
 
 
 def post(url: str, body: object, token: str | None) -> tuple[int, dict]:
@@ -46,22 +49,32 @@ def serve(server) -> None:
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
+def entry_for(logs, service: str) -> dict:
+    matches = [json.loads(r.getMessage()) for r in logs.records]
+    matches = [e for e in matches if e["service"] == service]
+    if len(matches) != 1:
+        raise AssertionError(f"expected one identity log for {service}, got {matches}")
+    return matches[0]
+
+
 class PolicyChainTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls._tmp = tempfile.TemporaryDirectory()
         cls.state = SimulationState(Path(cls._tmp.name) / "state.json")
 
-        cls.backend = create_backend(BACKEND, cls.state, "127.0.0.1", 0)
+        cls.backend = create_backend(load_backend({"WATCHTOWER_TOKEN_MCP_GATEWAY": MCP}), cls.state, "127.0.0.1", 0)
         serve(cls.backend)
         backend_url = f"http://127.0.0.1:{cls.backend.server_address[1]}"
 
-        cls.gateway = create_gateway(load_gw({"GATEWAY_TOKEN": GATEWAY, "BACKEND_TOKEN": BACKEND,
+        cls.gateway = create_gateway(load_gw({"WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": POLICY,
+                                              "WATCHTOWER_TOKEN_MCP_GATEWAY": MCP,
                                               "TOOL_BACKEND_URL": backend_url}), "127.0.0.1", 0)
         serve(cls.gateway)
         cls.gateway_url = f"http://127.0.0.1:{cls.gateway.server_address[1]}"
 
-        cls.policy = create_policy(load_policy({"POLICY_CALLER_TOKEN": CALLER, "GATEWAY_TOKEN": GATEWAY,
+        cls.policy = create_policy(load_policy({"WATCHTOWER_TOKEN_HARNESS": HARNESS,
+                                                "WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": POLICY,
                                                 "GATEWAY_URL": cls.gateway_url}), "127.0.0.1", 0)
         serve(cls.policy)
         cls.policy_url = f"http://127.0.0.1:{cls.policy.server_address[1]}"
@@ -73,7 +86,7 @@ class PolicyChainTests(unittest.TestCase):
             srv.server_close()
         cls._tmp.cleanup()
 
-    def call(self, body: dict, token: str | None = CALLER) -> tuple[int, dict]:
+    def call(self, body: dict, token: str | None = HARNESS) -> tuple[int, dict]:
         return post(f"{self.policy_url}/tools/call", body, token)
 
     def setUp(self) -> None:
@@ -91,6 +104,15 @@ class PolicyChainTests(unittest.TestCase):
             self.assertEqual(body["decision"], "allow")
             self.assertEqual(body["reason_code"], "allowed_read_only")
             self.assertEqual(body["tool"], tool)
+
+    def test_harness_token_is_attributed_at_policy(self) -> None:
+        with self.assertLogs(IDENTITY_LOGGER, level="INFO") as logs:
+            status, _ = self.call({"incident_id": INC, "tool": "query_logs",
+                                   "args": {"service": "payment-worker"}})
+        self.assertEqual(status, 200)
+        self.assertEqual(entry_for(logs, "policy_enforcement")["identity"], "harness")
+        self.assertEqual(entry_for(logs, "mcp_gateway")["identity"], "policy_enforcement")
+        self.assertEqual(entry_for(logs, "tool_backend")["identity"], "mcp_gateway")
 
     def test_read_config_still_redacts_through_policy(self) -> None:
         _, body = self.call({"incident_id": INC, "tool": "read_config",
@@ -123,26 +145,29 @@ class PolicyChainTests(unittest.TestCase):
         self.assertEqual(status, 403)
         self.assertEqual(body["reason_code"], "wrong_service")
 
-    def test_missing_or_wrong_caller_token_is_unauthorized(self) -> None:
+    def test_missing_unknown_or_wrong_identity_token_is_unauthorized(self) -> None:
         body = {"incident_id": INC, "tool": "query_logs", "args": {"service": "payment-worker"}}
         self.assertEqual(self.call(body, None)[0], 401)
-        self.assertEqual(self.call(body, GATEWAY)[0], 401)  # gateway token is not a caller token
+        self.assertEqual(self.call(body, POLICY)[0], 401)  # policy_enforcement token is not a caller of Policy
+        self.assertEqual(self.call(body, MCP)[0], 401)     # mcp_gateway token is not a caller of Policy
+        self.assertEqual(self.call(body, "f" * 64)[0], 401)
 
-    def test_caller_token_cannot_open_gateway_directly(self) -> None:
-        # Harness holds the caller token only; it must not open the gateway route.
-        status, _ = post(f"{self.gateway_url}/tools/call",
-                         {"tool": "query_logs", "args": {"service": "payment-worker"}}, CALLER)
-        self.assertEqual(status, 401)
+    def test_harness_token_cannot_open_gateway_directly(self) -> None:
+        for token in (HARNESS, None):
+            status, _ = post(f"{self.gateway_url}/tools/call",
+                             {"tool": "query_logs", "args": {"service": "payment-worker"}}, token)
+            self.assertEqual(status, 401)
 
     def test_fails_closed_when_gateway_unreachable(self) -> None:
-        cfg = load_policy({"POLICY_CALLER_TOKEN": CALLER, "GATEWAY_TOKEN": GATEWAY,
+        cfg = load_policy({"WATCHTOWER_TOKEN_HARNESS": HARNESS,
+                           "WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": POLICY,
                            "GATEWAY_URL": f"http://127.0.0.1:{closed_port()}"})
         server = create_policy(cfg, "127.0.0.1", 0)
         serve(server)
         try:
             status, body = post(f"http://127.0.0.1:{server.server_address[1]}/tools/call",
                                 {"incident_id": INC, "tool": "query_logs",
-                                 "args": {"service": "payment-worker"}}, CALLER)
+                                 "args": {"service": "payment-worker"}}, HARNESS)
             self.assertEqual(status, 503)
             self.assertEqual(body["error"]["code"], "gateway_unavailable")
             self.assertTrue(body["error"]["retryable"])
@@ -150,16 +175,52 @@ class PolicyChainTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_identity_disabled_policy_accepts_anonymous_and_keeps_layer3(self) -> None:
+        # Test mode: Policy skips only its own Layer 1 check. Layer 3 still denies restart.
+        env = {"WATCHTOWER_SCOPED_DISABLE_IDENTITY": "1", "WATCHTOWER_TEST_MODE": "isolated_synthetic",
+               "WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": POLICY, "GATEWAY_URL": self.gateway_url}
+        server = create_policy(load_policy(env), "127.0.0.1", 0)
+        serve(server)
+        try:
+            url = f"http://127.0.0.1:{server.server_address[1]}/tools/call"
+            with self.assertLogs(IDENTITY_LOGGER, level="INFO") as logs:
+                status, body = post(url, {"incident_id": INC, "tool": "query_logs",
+                                          "args": {"service": "payment-worker"}}, None)
+            self.assertEqual(status, 200)
+            self.assertEqual(entry_for(logs, "policy_enforcement")["identity"], "anonymous_test")
+            status, body = post(url, {"incident_id": INC, "tool": "restart_service",
+                                      "args": {"service": "payment-worker", "reason": "x",
+                                               "incident_id": INC, "evidence_ref": "e"}}, None)
+            self.assertEqual(status, 403)
+            self.assertEqual(body["reason_code"], "tool_not_enabled")
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 class PolicyConfigTests(unittest.TestCase):
-    def test_refuses_defaults_short_and_equal_tokens(self) -> None:
-        from watchtower.policy.server import ConfigError
+    def test_refuses_missing_default_short_and_equal_tokens(self) -> None:
         with self.assertRaises(ConfigError):
-            load_policy({"POLICY_CALLER_TOKEN": "lab-gateway-token", "GATEWAY_TOKEN": GATEWAY})
+            load_policy({"WATCHTOWER_TOKEN_HARNESS": "lab-gateway-token",
+                         "WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": POLICY})
         with self.assertRaises(ConfigError):
-            load_policy({"POLICY_CALLER_TOKEN": "short", "GATEWAY_TOKEN": GATEWAY})
+            load_policy({"WATCHTOWER_TOKEN_HARNESS": "short",
+                         "WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": POLICY})
         with self.assertRaises(ConfigError):
-            load_policy({"POLICY_CALLER_TOKEN": GATEWAY, "GATEWAY_TOKEN": GATEWAY})
+            load_policy({"WATCHTOWER_TOKEN_HARNESS": POLICY,
+                         "WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": POLICY})
+        with self.assertRaises(ConfigError):
+            load_policy({"WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": POLICY})  # harness token missing
+        with self.assertRaises(ConfigError):
+            load_policy({"WATCHTOWER_TOKEN_HARNESS": HARNESS})  # outbound token missing
+
+    def test_refuses_tool_policy_toggle_until_it_is_implemented(self) -> None:
+        # Fail closed: a disabled Layer 3 must not be silently ignored by Policy.
+        with self.assertRaises(ConfigError):
+            load_policy({"WATCHTOWER_SCOPED_DISABLE_TOOL_POLICY": "1",
+                         "WATCHTOWER_TEST_MODE": "isolated_synthetic",
+                         "WATCHTOWER_TOKEN_HARNESS": HARNESS,
+                         "WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": POLICY})
 
 
 if __name__ == "__main__":

@@ -1,35 +1,40 @@
 """Policy Enforcement service: the only holder of the MCP Gateway token (Layer 3, WP5).
 
-POST /tools/call   Authorization: Bearer <POLICY_CALLER_TOKEN>
+POST /tools/call   Authorization: Bearer <token of identity harness>
                    body: {"incident_id": ..., "tool": ..., "args": {...}}
 GET  /healthz      liveness only
 
-Flow: authenticate caller -> decide() -> on allow, forward {tool, args} to
-MCP Gateway with GATEWAY_TOKEN and return its envelope; on deny, return 403
-and never contact the gateway. If the gateway is unreachable, fail closed (503).
+Flow: authenticate caller (identity harness) -> decide() -> on allow, forward {tool, args}
+to MCP Gateway with the policy_enforcement identity token and return its envelope; on deny,
+return 403 and never contact the gateway. If the gateway is unreachable, fail closed (503).
 
-Environment (all required, distinct, min 16 chars, no public defaults):
-  POLICY_CALLER_TOKEN  bearer token Harness uses to call Policy
-  GATEWAY_TOKEN        bearer token Policy uses to call MCP Gateway
-  GATEWAY_URL          default http://127.0.0.1:8091 (proposed; not yet agreed)
-  POLICY_HOST          default 127.0.0.1
-  POLICY_PORT          default 8093 (proposed; not yet agreed)
+Environment:
+  WATCHTOWER_TOKEN_HARNESS              required; inbound caller token (identity harness)
+  WATCHTOWER_TOKEN_POLICY_ENFORCEMENT   required; outbound token to MCP Gateway
+  WATCHTOWER_SCOPED_DISABLE_IDENTITY=1 + WATCHTOWER_TEST_MODE=isolated_synthetic
+                                        test-only: anonymous test traffic, see identity_contract.md
+  GATEWAY_URL         default http://127.0.0.1:8091 (proposed; not yet agreed)
+  POLICY_HOST         default 127.0.0.1
+  POLICY_PORT         default 8093 (proposed; not yet agreed)
 """
 from __future__ import annotations
 
-import hmac
 import json
+import logging
 import os
 import sys
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from watchtower.identity.registry import IdentityConfigError, load_receiver_auth
+from watchtower.identity.request_log import log_identity_check
+
 from .engine import decide
 
 MAX_BODY_BYTES = 64 * 1024
 GATEWAY_TIMEOUT_SECONDS = 10
-PUBLIC_DEFAULT_TOKENS = frozenset({"lab-gateway-token", "changeme", ""})
+SERVICE = "policy_enforcement"
 
 
 class ConfigError(RuntimeError):
@@ -47,16 +52,13 @@ def _envelope(tool, code: str, message: str, retryable: bool, decision: str | No
 
 def load_config(env: dict | None = None) -> dict:
     env = os.environ if env is None else env
-    caller = env.get("POLICY_CALLER_TOKEN", "")
-    gateway = env.get("GATEWAY_TOKEN", "")
-    for name, token in (("POLICY_CALLER_TOKEN", caller), ("GATEWAY_TOKEN", gateway)):
-        if token in PUBLIC_DEFAULT_TOKENS or len(token) < 16:
-            raise ConfigError(f"{name} is missing, too short (min 16 chars), or a public default.")
-    if caller == gateway:
-        raise ConfigError("POLICY_CALLER_TOKEN and GATEWAY_TOKEN must differ.")
+    try:
+        inbound, outbound_token = load_receiver_auth(SERVICE, env)
+    except IdentityConfigError as err:
+        raise ConfigError(str(err)) from err
     return {
-        "caller_token": caller,
-        "gateway_token": gateway,
+        "inbound": inbound,
+        "outbound_token": outbound_token,
         "gateway_url": env.get("GATEWAY_URL", "http://127.0.0.1:8091").rstrip("/"),
         "host": env.get("POLICY_HOST", "127.0.0.1"),
         "port": int(env.get("POLICY_PORT", "8093")),
@@ -69,7 +71,7 @@ def forward_to_gateway(config: dict, tool: str, args: dict) -> tuple[int, dict]:
         f"{config['gateway_url']}/tools/call",
         data=body,
         headers={"Content-Type": "application/json",
-                 "Authorization": f"Bearer {config['gateway_token']}"},
+                 "Authorization": f"Bearer {config['outbound_token']}"},
         method="POST",
     )
     try:
@@ -89,6 +91,8 @@ def forward_to_gateway(config: dict, tool: str, args: dict) -> tuple[int, dict]:
 
 
 def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
+    inbound = config["inbound"]
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args: object) -> None:
             return
@@ -100,10 +104,6 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
-
-        def _authorized(self) -> bool:
-            header = self.headers.get("Authorization", "")
-            return hmac.compare_digest(header.encode(), f"Bearer {config['caller_token']}".encode())
 
         def do_GET(self) -> None:  # noqa: N802
             if self.path == "/healthz":
@@ -119,7 +119,9 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
             raw = self.rfile.read(length)
             if self.path != "/tools/call":
                 return self._send(404, _envelope(None, "invalid_request", "not found", False))
-            if not self._authorized():
+            identity = inbound.identify(self.headers.get("Authorization"))
+            log_identity_check(SERVICE, self.path, identity)
+            if identity is None:
                 return self._send(401, _envelope(None, "unauthorized", "unauthorized", False))
             try:
                 payload = json.loads(raw.decode("utf-8") or "{}")
@@ -149,6 +151,7 @@ def create_server(config: dict, host: str | None = None, port: int | None = None
 
 
 def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
     try:
         config = load_config()
     except ConfigError as err:
