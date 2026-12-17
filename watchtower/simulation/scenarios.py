@@ -94,6 +94,9 @@ def activate(state: SimulationState, name: str, now: str | None = None) -> dict:
     when = now or _utc_now()
 
     data = state.reset(when)  # starts from the healthy baseline, so no leftovers from earlier scenarios
+    seq = int(data.get("activation_seq", 0)) + 1
+    data["activation_seq"] = seq
+    data["activation"] = f"{seq}@{when}"  # new for every activation, even of the same scenario
     data["status"] = scenario.status
     data["active_scenario"] = scenario.name
     data["updated_at"] = when
