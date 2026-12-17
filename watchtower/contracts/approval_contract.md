@@ -86,13 +86,18 @@ Approval Interface (`approval_interface`):
 
 Policy's `restart_service` request stays in the existing shape from `policy_contract.md` and gains one optional field, `approval_id`. The field is only read after check 1 passes.
 
-**Identity edge (implemented, standalone):** `policy_enforcement → approval_interface` is in `CALL_EDGES` in `watchtower/identity/registry.py`. It uses the existing `WATCHTOWER_TOKEN_POLICY_ENFORCEMENT` token (the same token Policy uses for MCP Gateway); no new token. `approval_interface` accepts `oncall_engineer` on `POST /approvals` and `policy_enforcement` on `/check` and `/consume`. Policy does not call `approval_interface` yet; nothing in Policy's `restart_service` path uses it.
+**Identity edges (implemented, standalone):** `approval_interface → audit_service` uses the new `WATCHTOWER_TOKEN_APPROVAL_INTERFACE` token (required at startup). `policy_enforcement → approval_interface` is in `CALL_EDGES` in `watchtower/identity/registry.py`. It uses the existing `WATCHTOWER_TOKEN_POLICY_ENFORCEMENT` token (the same token Policy uses for MCP Gateway); no new token. `approval_interface` accepts `oncall_engineer` on `POST /approvals` and `policy_enforcement` on `/check` and `/consume`. Policy does not call `approval_interface` yet; nothing in Policy's `restart_service` path uses it.
 
 ## 9. Audit
 
 - Each decision, each failed consume attempt, and each successful consume is an audit event with actor (approver or `policy_enforcement`), action, decision/result, timestamp, and incident context.
 - The events go to the independent Audit Service (Owner A, Wave 2 Audit contract). Approval does not write its own audit trail.
 - Consumption waits for the Audit ACK (check 10) before the backend call. If the ACK is missing, the restart is not attempted.
+- **Create also needs an Audit ACK.** The decision row and its `approval_create` event are written in one transaction. If the ACK is missing, the row is rolled back and the request returns 503 `audit_ack_missing`. Nothing is recorded that was not audited.
+- **Audit events emitted by this build:** `approval_create` (decision recorded) and `approval_consume` (successful consume). Each carries a new `event_id`, `approval_id`, `incident_id`, `service`, `action`, `action_binding`, `decision` (create only), the decided-by identity, and a UTC `time`. Failed consume attempts are not yet audited (open item).
+- **Audit configuration:** `APPROVAL_AUDIT_URL` (unset or empty means no Audit Service and fail closed). The client is `watchtower/approval/audit_client.py`. It uses the `approval_interface` identity token (`WATCHTOWER_TOKEN_APPROVAL_INTERFACE`) as its bearer token.
+- **Interim wire format (provisional, NOT Owner A's contract):** `POST {APPROVAL_AUDIT_URL}/events` with the event as JSON. The Audit Service must answer 200 or 201 with `{"durable": true, "event_id": <same>, "event_sha256": <sha256 of the canonical event JSON>}`. Anything else is a refusal. This ACK is not signed. A signed ACK is required by the Wave 2 Audit contract and must replace this format before the approval component is enabled.
+- **Test-only fake:** `tests/support/fake_audit.py` (`FakeAuditVerifier`) is gated on `WATCHTOWER_TEST_MODE=isolated_synthetic`, lives outside `watchtower/`, and is never selected by configuration.
 
 ## 10. Still disabled
 
