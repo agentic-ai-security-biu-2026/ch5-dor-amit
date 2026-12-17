@@ -46,10 +46,15 @@ class ConfigError(RuntimeError):
     pass
 
 
-def outcome_for_status(status: int) -> str:
-    """Whether the tool ran, from the HTTP status (policy_contract.md, section 'Outcome')."""
+def is_success_envelope(envelope: object) -> bool:
+    """A downstream success: ok is exactly true and result is an object (policy_contract.md, Outcome)."""
+    return isinstance(envelope, dict) and envelope.get("ok") is True and isinstance(envelope.get("result"), dict)
+
+
+def outcome_for(status: int, envelope: object) -> str:
+    """Whether the tool ran (policy_contract.md, 'Outcome'). EXECUTED needs a valid success body."""
     if status == 200:
-        return "EXECUTED"
+        return "EXECUTED" if is_success_envelope(envelope) else "UNKNOWN"
     if status == 403:
         return "DENIED"
     if 400 <= status < 500:
@@ -73,7 +78,7 @@ def _stamp(body: dict, status: int, call_id, decision: str | None, reason: str |
         "timestamp_utc": _now(),
         "decision": decision,
         "reason_code": reason,
-        "outcome": outcome_for_status(status),
+        "outcome": outcome_for(status, body),
     })
     return out
 
@@ -190,6 +195,10 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
                                                "policy failed while forwarding; outcome unknown", False)
             if not isinstance(envelope, dict):
                 status, envelope = 502, _error(payload["tool"], "internal_error", "gateway envelope invalid", False)
+            elif status == 200 and not is_success_envelope(envelope):
+                # A 200 that is not a valid success (ok not true, or no result object) is not EXECUTED.
+                status, envelope = 502, _error(payload["tool"], "internal_error",
+                                               "gateway 200 response is not a valid result; outcome unknown", False)
             return self._reply(status, envelope, call_id, verdict.decision, verdict.reason_code)
 
     return Handler
