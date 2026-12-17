@@ -1,0 +1,15 @@
+# Keep secrets, local state, notes and docs out of the image build context.
+.git
+.env
+.env.*
+!.env.example
+notes/
+docs/
+tests/
+host-notes/
+**/__pycache__/
+**/*.pyc
+**/runtime/
+*.md
+compose*.yaml
+Dockerfile*

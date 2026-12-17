@@ -1,0 +1,105 @@
+# Owner B: isolated backend-development override (IMPLEMENTATION_PLAN §Compose, TEAM_WORK_SPLIT §5).
+#
+# Runs Watchtower's own services for local development and testing WITHOUT OpenShell or Layer 4:
+#   Payment Worker Simulation (hosted in the Tool Backend process, shared state volume)
+#   Monitoring (one check per 5 s loop, reads the same simulation state)
+#   Tool Backend -> MCP Gateway -> Policy Enforcement (per-caller identity tokens, WP6)
+#
+# Standalone file: run it on its own, NOT merged with compose.yaml.
+#   docker compose -p watchtower-backend-dev -f compose.backend-dev.yaml up -d --build
+#
+# Service names are prefixed "watchtower-" so they never collide with Owner A's shared
+# topology (compose.yaml defines a lab "mcp-gateway" stub). Layer 4 is NOT enforced here:
+# Docker network membership is not an egress control (WATCHTOWER_DESIGN §Layer 4).
+#
+# Tokens come from the local .env (gitignored), generated with:
+#   python -m watchtower.identity generate
+# No token has a default; a missing token stops `docker compose up`.
+
+name: watchtower-backend-dev
+
+x-app: &app
+  build:
+    context: .
+    dockerfile: Dockerfile.backend-dev
+  image: watchtower-backend-dev:local
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: "no"
+
+services:
+  watchtower-tool-backend:
+    <<: *app
+    command: ["python", "-m", "watchtower.tools"]
+    environment:
+      WATCHTOWER_TOKEN_MCP_GATEWAY: ${WATCHTOWER_TOKEN_MCP_GATEWAY:?set WATCHTOWER_TOKEN_MCP_GATEWAY in .env}
+      TOOL_BACKEND_HOST: 0.0.0.0
+      TOOL_BACKEND_PORT: "8092"
+    volumes:
+      # Payment Worker Simulation state, shared with Monitoring.
+      - sim-state:/app/watchtower/simulation/runtime
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8092/healthz', timeout=3)"]
+      interval: 3s
+      timeout: 5s
+      retries: 10
+
+  watchtower-mcp-gateway:
+    <<: *app
+    command: ["python", "-m", "watchtower.mcp_gateway"]
+    environment:
+      WATCHTOWER_TOKEN_POLICY_ENFORCEMENT: ${WATCHTOWER_TOKEN_POLICY_ENFORCEMENT:?set WATCHTOWER_TOKEN_POLICY_ENFORCEMENT in .env}
+      WATCHTOWER_TOKEN_MCP_GATEWAY: ${WATCHTOWER_TOKEN_MCP_GATEWAY:?set WATCHTOWER_TOKEN_MCP_GATEWAY in .env}
+      TOOL_BACKEND_URL: http://watchtower-tool-backend:8092
+      MCP_GATEWAY_HOST: 0.0.0.0
+      MCP_GATEWAY_PORT: "8091"
+    depends_on:
+      watchtower-tool-backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/healthz', timeout=3)"]
+      interval: 3s
+      timeout: 5s
+      retries: 10
+
+  watchtower-policy:
+    <<: *app
+    command: ["python", "-m", "watchtower.policy"]
+    environment:
+      WATCHTOWER_TOKEN_HARNESS: ${WATCHTOWER_TOKEN_HARNESS:?set WATCHTOWER_TOKEN_HARNESS in .env}
+      WATCHTOWER_TOKEN_POLICY_ENFORCEMENT: ${WATCHTOWER_TOKEN_POLICY_ENFORCEMENT:?set WATCHTOWER_TOKEN_POLICY_ENFORCEMENT in .env}
+      GATEWAY_URL: http://watchtower-mcp-gateway:8091
+      POLICY_HOST: 0.0.0.0
+      POLICY_PORT: "8093"
+    depends_on:
+      watchtower-mcp-gateway:
+        condition: service_healthy
+    ports:
+      # Host access for local testing only. Harness is not part of this override.
+      - "127.0.0.1:${WATCHTOWER_POLICY_HOST_PORT:-8093}:8093"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8093/healthz', timeout=3)"]
+      interval: 3s
+      timeout: 5s
+      retries: 10
+
+  watchtower-monitoring:
+    <<: *app
+    # Dev loop: one check every 5 seconds. Prints a JSON alert when an outage begins.
+    command: ["sh", "-c", "while true; do python -m watchtower.monitoring check; sleep 5; done"]
+    depends_on:
+      watchtower-tool-backend:
+        condition: service_healthy
+    tmpfs:
+      - /tmp
+    volumes:
+      - sim-state:/app/watchtower/simulation/runtime
+      # Named volume (not tmpfs): inherits app-user ownership from the image folder.
+      - monitor-runtime:/app/watchtower/monitoring/runtime
+
+volumes:
+  sim-state:
+  monitor-runtime:
