@@ -1,5 +1,24 @@
 """Watchtower Agent / Harness internal foundation (Owner A)."""
 
+from .harness import (
+    DEFAULT_SYSTEM_INSTRUCTIONS,
+    HarnessResult,
+    WatchtowerHarness,
+    history_entry_to_llm_message,
+)
+from .ports import (
+    ALLOWED_READ_ONLY_TOOLS,
+    BLOCKED_SENSITIVE_TOOLS,
+    AlertIngressValidator,
+    AlertValidationError,
+    HarnessConfigError,
+    InitialCheckStep,
+    MediatedToolDecision,
+    MediatedToolRequest,
+    MediatedToolResult,
+    PolicyMediator,
+    ValidatedAlert,
+)
 from .report import (
     ActionRecord,
     ActionStatus,
@@ -27,8 +46,13 @@ from .state import (
 )
 
 __all__ = [
+    "ALLOWED_READ_ONLY_TOOLS",
+    "BLOCKED_SENSITIVE_TOOLS",
+    "DEFAULT_SYSTEM_INSTRUCTIONS",
     "ActionRecord",
     "ActionStatus",
+    "AlertIngressValidator",
+    "AlertValidationError",
     "BudgetConfig",
     "BudgetExceededError",
     "BudgetTracker",
@@ -37,15 +61,25 @@ __all__ = [
     "DetailedInvestigation",
     "ExecutionOutcome",
     "ExecutiveSummary",
+    "HarnessConfigError",
+    "HarnessResult",
     "IncidentIdRebindError",
     "IncidentState",
+    "InitialCheckStep",
     "InvestigationReport",
     "InvestigationStatus",
+    "MediatedToolDecision",
+    "MediatedToolRequest",
+    "MediatedToolResult",
+    "PolicyMediator",
     "RecordedExecution",
     "RepeatNotPermittedError",
     "ReportValidationError",
     "RestartOutcome",
     "RetryNotPermittedError",
     "StateError",
+    "ValidatedAlert",
+    "WatchtowerHarness",
+    "history_entry_to_llm_message",
     "verify_report_claims",
 ]
