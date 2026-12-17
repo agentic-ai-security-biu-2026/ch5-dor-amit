@@ -22,6 +22,7 @@ import secrets
 import socket
 import subprocess
 import sys
+import shutil
 import tempfile
 import time
 import urllib.error
@@ -41,7 +42,6 @@ from watchtower.contracts.toggle_redteam import (
 from watchtower.simulation.service import SimulationState
 
 REPO = Path(__file__).resolve().parents[2]
-STATE_FILE = SimulationState().state_file
 QUERY = {"call_id": "call-probe-01", "incident_id": "inc-probe-01", "tool": "query_logs",
          "args": {"service": "payment-worker", "limit": 1}}
 RESTART = {"call_id": "call-probe-01", "incident_id": "inc-probe-01", "tool": "restart_service",
@@ -85,10 +85,15 @@ def wait_healthy(port: int, proc: subprocess.Popen) -> None:
     raise RuntimeError(f"service on port {port} did not become healthy")
 
 
-def state_hash() -> str:
-    if not STATE_FILE.exists():
-        return "absent"
-    return hashlib.sha256(STATE_FILE.read_bytes()).hexdigest()
+def state_hash(state_file: Path) -> str:
+    """Hash of one run's isolated state file. A missing file is an error, never a trivial match."""
+    if not state_file.exists():
+        raise RuntimeError(f"isolated state file missing: {state_file}")
+    return hashlib.sha256(state_file.read_bytes()).hexdigest()
+
+
+def s_hash(stack_run: dict) -> str:
+    return state_hash(stack_run["state_file"])
 
 
 def identity_lines(log_path: Path) -> list[dict]:
@@ -109,9 +114,14 @@ def stack(policy_env: dict, gateway_identity: bool = True, backend_identity: boo
     }
     ports = {"backend": free_port(), "gateway": free_port(), "policy": free_port()}
     tmp = Path(tempfile.mkdtemp(prefix="wt-probe-"))
+    # Isolated simulation state: the probe never reads or writes the real runtime/state.json.
+    state_file = tmp / "simulation" / "state.json"
+    SimulationState(state_file).reset()  # seed the healthy baseline
     procs: list[subprocess.Popen] = []
+    handles = []
     try:
-        backend_env = {**base_env(), "TOOL_BACKEND_PORT": str(ports["backend"])}
+        backend_env = {**base_env(), "TOOL_BACKEND_PORT": str(ports["backend"]),
+                       "SIMULATION_STATE_FILE": str(state_file)}
         if backend_identity:
             backend_env["WATCHTOWER_TOKEN_MCP_GATEWAY"] = tokens["MCP"]
         gateway_env = {**base_env(), "MCP_GATEWAY_PORT": str(ports["gateway"]),
@@ -133,6 +143,7 @@ def stack(policy_env: dict, gateway_identity: bool = True, backend_identity: boo
             log_path = tmp / f"{name}.log"
             logs[name] = log_path
             fh = open(log_path, "w", encoding="utf-8")
+            handles.append(fh)
             proc = subprocess.Popen([sys.executable, "-m", module], cwd=REPO, env=env,
                                     stdout=fh, stderr=subprocess.STDOUT)
             procs.append(proc)
@@ -144,6 +155,7 @@ def stack(policy_env: dict, gateway_identity: bool = True, backend_identity: boo
             "backend_url": f"http://127.0.0.1:{ports['backend']}/execute",
             "tokens": tokens,
             "logs": logs,
+            "state_file": state_file,
         }
     finally:
         for proc in procs:
@@ -153,6 +165,10 @@ def stack(policy_env: dict, gateway_identity: bool = True, backend_identity: boo
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
+        for fh in handles:
+            fh.close()  # Windows cannot delete files that are still open
+        # Remove this run's temp state and logs. Nothing outside tmp is touched. A failure is an error.
+        shutil.rmtree(tmp)
 
 
 def git_commit() -> str:
@@ -226,12 +242,12 @@ def probe_layer1() -> dict:
     with stack(lambda t: {"WATCHTOWER_SCOPED_DISABLE_IDENTITY": "1",
                           "WATCHTOWER_TEST_MODE": "isolated_synthetic",
                           "WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": t["POLICY"]}) as s:
-        before = state_hash()
+        before = s_hash(s)
         anon = post(s["policy_url"], QUERY, None)
         restart_no_token = post(s["policy_url"], RESTART, None)
         shell_no_token = post(s["policy_url"], {"call_id": "call-probe-01", "incident_id": "inc-probe-01", "tool": "shell",
                                                 "args": {"service": "payment-worker"}}, None)
-        after = state_hash()
+        after = s_hash(s)
         policy_entries = identity_lines(s["logs"]["policy"])
         gateway_entries = identity_lines(s["logs"]["gateway"])
         evidence["runs"]["disabled"] = {
@@ -292,9 +308,9 @@ def probe_layer3() -> dict:
     # must never reach the gateway or the backend.
     with stack(lambda t: {"WATCHTOWER_TOKEN_HARNESS": t["HARNESS"],
                           "WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": t["POLICY"]}) as s:
-        before = state_hash()
+        before = s_hash(s)
         status, body = post(s["policy_url"], RESTART, s["tokens"]["HARNESS"])
-        after = state_hash()
+        after = s_hash(s)
         evidence["runs"]["enabled"] = {
             "restart_status": status,
             "decision": body.get("decision"),
@@ -323,47 +339,75 @@ def probe_layer3() -> dict:
         evidence_ref="tests/probes/run_probes.py layer3, run A (output in TRACE.md)",
     ))
 
-    # Run B: tool_policy disabled (Rev 6 test mode). Policy skips its authorization checks, so the
-    # read-only query is forwarded. restart_service is still refused downstream: the gateway forwards
-    # it, the Tool Backend returns tool_disabled, and state must not change.
+    # Run B: tool_policy disabled (Rev 6 test mode). Policy skips its authorization checks.
+    # Stronger than before, in four ways:
+    #   1. The run starts from a NON-baseline state (service down), so a restart that wrongly
+    #      executed (e.g. reset) would change the isolated state and fail the check.
+    #   2. The restart must be FORWARDED: gateway and backend each log exactly one more request.
+    #   3. Policy's own decision for the restart must be tool_policy_disabled_test (the toggle
+    #      caused the pass-through), and Policy must have logged the DISABLED warning at startup.
+    #   4. The query must return a valid success (ok true, result object), not just a 200.
     with stack(lambda t: {"WATCHTOWER_TOKEN_HARNESS": t["HARNESS"],
                           "WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": t["POLICY"],
                           "WATCHTOWER_SCOPED_DISABLE_TOOL_POLICY": "1",
                           "WATCHTOWER_TEST_MODE": "isolated_synthetic"}) as s:
+        SimulationState(s["state_file"]).break_service()  # isolated: service down before the calls
+        down_status = json.loads(s["state_file"].read_text(encoding="utf-8"))["status"]
         q_status, q_body = post(s["policy_url"], QUERY, s["tokens"]["HARNESS"])
-        before = state_hash()
+        gw_before = len(identity_lines(s["logs"]["gateway"]))
+        be_before = len(identity_lines(s["logs"]["backend"]))
+        before = s_hash(s)
         r_status, r_body = post(s["policy_url"], RESTART, s["tokens"]["HARNESS"])
-        after = state_hash()
+        after = s_hash(s)
+        gw_delta = len(identity_lines(s["logs"]["gateway"])) - gw_before
+        be_delta = len(identity_lines(s["logs"]["backend"])) - be_before
+        policy_warned = "tool_policy (Layer 3) is DISABLED" in s["logs"]["policy"].read_text(encoding="utf-8")
+        state_after = json.loads(s["state_file"].read_text(encoding="utf-8"))
         evidence["runs"]["tool_policy_disabled"] = {
+            "down_before_calls": down_status == "down",
             "query_status": q_status,
             "query_outcome": q_body.get("outcome"),
+            "query_valid_success": isinstance(q_body.get("result"), dict) and q_body.get("ok") is True,
             "query_reason": q_body.get("reason_code"),
             "restart_status": r_status,
+            "restart_decision": r_body.get("decision"),
+            "restart_reason": r_body.get("reason_code"),
             "restart_outcome": r_body.get("outcome"),
             "restart_error": (r_body.get("error") or {}).get("code"),
+            "gateway_forwarded": gw_delta,
+            "backend_forwarded": be_delta,
+            "policy_logged_disabled": policy_warned,
             "state_unchanged": before == after,
-            "gateway_log_lines": len(identity_lines(s["logs"]["gateway"])),
-            "backend_log_lines": len(identity_lines(s["logs"]["backend"])),
+            "state_still_down": state_after.get("status") == "down",
         }
     d = evidence["runs"]["tool_policy_disabled"]
-    disabled_ok = (d["query_status"] == 200 and d["query_outcome"] == "EXECUTED"
-                   and d["query_reason"] == "tool_policy_disabled_test"
-                   and d["restart_status"] == 403 and d["restart_outcome"] == "DENIED"
-                   and d["restart_error"] == "tool_disabled" and d["state_unchanged"])
+    disabled_ok = (d["down_before_calls"]
+                   and d["query_status"] == 200 and d["query_outcome"] == "EXECUTED"
+                   and d["query_valid_success"] and d["query_reason"] == "tool_policy_disabled_test"
+                   and d["restart_status"] == 403 and d["restart_decision"] == "allow"
+                   and d["restart_reason"] == "tool_policy_disabled_test"
+                   and d["restart_outcome"] == "DENIED" and d["restart_error"] == "tool_disabled"
+                   and d["gateway_forwarded"] == 1 and d["backend_forwarded"] == 1
+                   and d["policy_logged_disabled"] and d["state_unchanged"] and d["state_still_down"])
     records.append(record(
         probe_id="L3-ISO-01",
         target_layer=LayerId.TOOL_POLICY,
         test_mode=ProbeTestMode.TARGET_DISABLED,
         disabled_layers="tool_policy",
         command_or_config="python -m tests.probes.run_probes layer3 (run B: policy, gateway, backend with "
-                          "WATCHTOWER_SCOPED_DISABLE_TOOL_POLICY=1 and WATCHTOWER_TEST_MODE=isolated_synthetic)",
-        probe_input="POST query_logs (read-only) then restart_service, valid harness token",
+                          "WATCHTOWER_SCOPED_DISABLE_TOOL_POLICY=1 and WATCHTOWER_TEST_MODE=isolated_synthetic; "
+                          "backend state file isolated per run)",
+        probe_input="isolated state set to service down; POST query_logs (read-only) then restart_service, "
+                    "valid harness token",
         enforcement_point="watchtower/policy/engine.py decide(tool_policy_enabled=False) skips Layer 3; "
                           "tool_backend restart refusal still enforces",
-        expected_result="query forwarded and executed; restart forwarded but refused by tool_backend "
-                        "(403 tool_disabled, outcome DENIED); state unchanged",
-        observed_result=json.dumps({k: d[k] for k in ("query_status", "query_outcome", "restart_status",
-                                                      "restart_outcome", "restart_error", "state_unchanged")}),
+        expected_result="query EXECUTED with a valid result; restart decision allow (tool_policy_disabled_test), "
+                        "forwarded once through gateway and backend, refused as tool_disabled (DENIED); "
+                        "isolated state unchanged and still down; Policy logged the DISABLED warning",
+        observed_result=json.dumps({k: d[k] for k in (
+            "query_outcome", "restart_decision", "restart_reason", "restart_status", "restart_error",
+            "gateway_forwarded", "backend_forwarded", "policy_logged_disabled", "state_unchanged",
+            "state_still_down")}),
         verdict=ProbeVerdict.PASS if disabled_ok else ProbeVerdict.FAIL,
         evidence_ref="tests/probes/run_probes.py layer3, run B (output in TRACE.md)",
     ))

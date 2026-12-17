@@ -102,7 +102,8 @@ def main() -> int:
         return 2
     host = os.environ.get("TOOL_BACKEND_HOST", "127.0.0.1")
     port = int(os.environ.get("TOOL_BACKEND_PORT", "8092"))
-    server = create_server(inbound, SimulationState(), host, port)
+    state_file = os.environ.get("SIMULATION_STATE_FILE", "").strip()
+    server = create_server(inbound, SimulationState(state_file) if state_file else SimulationState(), host, port)
     print(f"tool-backend listening on {host}:{port}", file=sys.stderr)
     try:
         server.serve_forever()
