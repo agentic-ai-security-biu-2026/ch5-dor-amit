@@ -1,7 +1,5 @@
 # Tool Contract
 
-> **DRAFT — PENDING OWNER A REVIEW.** Drafted by Owner B as a Wave 1 contract (`docs/TEAM_WORK_SPLIT.md` §4). Not frozen until Owner A approves. WP2 code is built against this draft. Changes after review must be versioned and coordinated.
-
 **Sources:** `docs/IMPLEMENTATION_PLAN.md` §5.2 (required contract elements), `docs/WATCHTOWER_DESIGN.md` §5 (tool surface and rules). Values marked *proposed* are choices made in this draft.
 
 ## Scope and call path

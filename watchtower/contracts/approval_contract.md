@@ -1,6 +1,6 @@
 # Approval Contract (Wave 2, restart only)
 
-> **DRAFT — PENDING OWNER A REVIEW.** Drafted by Owner B (`docs/TEAM_WORK_SPLIT.md` §4: Approval request/decision contract, Wave 2). Not frozen until Owner A approves. **This contract does not enable restart.** `restart_service` stays denied at Policy and at the Tool Backend until Layer 3 preconditions, Layer 5 durable Audit ACK and this contract are all implemented and verified.
+> **This contract does not enable restart.** `restart_service` stays denied at Policy and at the Tool Backend until Layer 3 preconditions, Layer 5 durable Audit ACK and this contract are all implemented and verified.
 
 **Sources:** `docs/IMPLEMENTATION_PLAN.md` §5.3 (sensitive-action Policy extension), §5.4 (Approval Contract), Layer 3 section (restart approval), and `watchtower/contracts/identity_contract.md` (named identities).
 

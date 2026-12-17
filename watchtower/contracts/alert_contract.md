@@ -1,7 +1,5 @@
 # Alert Contract
 
-> **DRAFT — PENDING OWNER A REVIEW.** Drafted by Owner B as a Wave 1 contract (see `docs/TEAM_WORK_SPLIT.md` §4). Not frozen until Owner A approves. Owner B's WP1 code is built against this draft; changes after review must be versioned and coordinated.
-
 **Source:** `docs/IMPLEMENTATION_PLAN.md` §5.1 (required fields and rules). Fields marked *proposed* are choices made in this draft and need review.
 
 ## Fields
