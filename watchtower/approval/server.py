@@ -15,11 +15,16 @@ This service does not enable restart_service. Policy does not call it yet.
 Environment:
   WATCHTOWER_TOKEN_ONCALL_ENGINEER      required (inbound, on-call decisions)
   WATCHTOWER_TOKEN_POLICY_ENFORCEMENT   required (inbound, policy checks and consume)
+  WATCHTOWER_TOKEN_APPROVAL_INTERFACE   required (outbound, to the Audit Service)
   WATCHTOWER_SCOPED_DISABLE_IDENTITY=1 + WATCHTOWER_TEST_MODE=isolated_synthetic
                                         test-only: anonymous traffic, see identity_contract.md
+  APPROVAL_AUDIT_URL unset or empty -> no Audit Service: every create and consume fails closed
+                     (503 audit_ack_missing). Set it to the Audit Service base URL to use it.
   APPROVAL_HOST      default 127.0.0.1
-  APPROVAL_PORT      default 8094 (proposed; not yet agreed in the Compose topology)
+  APPROVAL_PORT      default 8094
   APPROVAL_DB        default watchtower/approval/runtime/approvals.sqlite3
+
+The fake Audit verifier is test-only (tests/support/fake_audit.py). This loader never selects it.
 """
 from __future__ import annotations
 
@@ -34,7 +39,8 @@ from pathlib import Path
 from watchtower.identity.registry import IdentityConfigError, Inbound, load_receiver_auth
 from watchtower.identity.request_log import log_identity_check
 
-from .service import ApprovalService
+from .audit_client import AuditClient
+from .service import ApprovalService, NoAuditService
 from .store import ApprovalStore
 
 SERVICE = "approval_interface"
@@ -55,11 +61,20 @@ class ConfigError(RuntimeError):
 def load_config(env: dict | None = None) -> dict:
     env = os.environ if env is None else env
     try:
-        inbound, _outbound = load_receiver_auth(SERVICE, env)
+        inbound, outbound_token = load_receiver_auth(SERVICE, env)
     except IdentityConfigError as err:
         raise ConfigError(str(err)) from err
+    audit_url = (env.get("APPROVAL_AUDIT_URL") or "").strip()
+    if audit_url:
+        try:
+            audit = AuditClient(audit_url, outbound_token)
+        except ValueError as err:
+            raise ConfigError(str(err)) from err
+    else:
+        audit = NoAuditService()  # fail closed: no Audit Service configured
     return {
         "inbound": inbound,
+        "audit": audit,
         "host": env.get("APPROVAL_HOST", "127.0.0.1"),
         "port": int(env.get("APPROVAL_PORT", "8094")),
         "db_path": Path(env.get("APPROVAL_DB", DEFAULT_DB)),
@@ -131,7 +146,7 @@ def make_handler(inbound: Inbound, service: ApprovalService) -> type[BaseHTTPReq
 def create_server(config: dict, service: ApprovalService | None = None,
                   host: str | None = None, port: int | None = None) -> ThreadingHTTPServer:
     if service is None:
-        service = ApprovalService(ApprovalStore(config["db_path"]))
+        service = ApprovalService(ApprovalStore(config["db_path"]), audit=config["audit"])
     return ThreadingHTTPServer(
         (host if host is not None else config["host"], config["port"] if port is None else port),
         make_handler(config["inbound"], service),
@@ -146,8 +161,10 @@ def main() -> int:
         print(f"approval: {err}", file=sys.stderr)
         return 2
     server = create_server(config)
-    print(f"approval-interface listening on {config['host']}:{config['port']} "
-          "(no Audit Service yet: consume fails closed)", file=sys.stderr)
+    audit_state = "Audit Service configured" if isinstance(config["audit"], AuditClient) \
+        else "no Audit Service configured: create and consume fail closed"
+    print(f"approval-interface listening on {config['host']}:{config['port']} ({audit_state})",
+          file=sys.stderr)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

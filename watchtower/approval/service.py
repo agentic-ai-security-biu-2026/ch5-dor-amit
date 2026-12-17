@@ -8,9 +8,10 @@ provides is:
   check(approval_id, body) read-only: is this approval valid, unused, unexpired, and bound to these args?
   consume(approval_id, body) atomically move approved -> consumed, after an audit acknowledgment
 
-Consumption needs an Audit ACK (contract section 7, check 10). Owner A's Audit
-Service does not exist yet, so the default verifier, NoAuditService, always reports
-"no ACK". Consumption therefore fails closed in this build. Tests inject a verifier.
+Both create and consume need a durable Audit ACK, written inside the same transaction as the
+change. If the ACK is missing, unverifiable, or raises, the change is rolled back and the request
+is refused (fail closed). The default verifier, NoAuditService, always reports "no ACK". The real
+verifier is audit_client.AuditClient, configured by APPROVAL_AUDIT_URL. Tests inject a verifier.
 """
 from __future__ import annotations
 
@@ -45,6 +46,10 @@ DENY_STATUS = 403
 
 class ValidationError(ValueError):
     pass
+
+
+class AuditUnavailable(Exception):
+    """Raised inside a write transaction so the transaction rolls back."""
 
 
 class AuditAckVerifier(Protocol):
@@ -168,6 +173,12 @@ class ApprovalService:
         self.audit = audit or NoAuditService()
         self.clock = clock
 
+    def _acked(self, event: dict) -> bool:
+        try:
+            return self.audit.ack(event) is True
+        except Exception:  # noqa: BLE001 - any verifier failure is a missing ACK
+            return False
+
     def create(self, approver: str, body: object) -> tuple[int, dict]:
         """Record a human decision. The approver comes from the authenticated identity, never from the body."""
         try:
@@ -189,10 +200,20 @@ class ApprovalService:
             "expires_at": iso(decided + LIFETIME),
             "consumed_at": None,
         }
-        with self.store.write() as con:
-            cols = ", ".join(record)
-            marks = ", ".join("?" for _ in record)
-            con.execute(f"INSERT INTO approvals ({cols}) VALUES ({marks})", tuple(record.values()))
+        event = {"event": "approval_create", "event_id": uuid.uuid4().hex,
+                 "approval_id": record["approval_id"], "incident_id": record["incident_id"],
+                 "service": record["service"], "action": record["action"],
+                 "action_binding": record["action_binding"], "decision": record["decision"],
+                 "decided_by": approver, "time": record["decided_at"]}
+        try:
+            with self.store.write() as con:
+                cols = ", ".join(record)
+                marks = ", ".join("?" for _ in record)
+                con.execute(f"INSERT INTO approvals ({cols}) VALUES ({marks})", tuple(record.values()))
+                if not self._acked(event):
+                    raise AuditUnavailable()  # rolls back the INSERT
+        except AuditUnavailable:
+            return _deny("audit_ack_missing", "no durable Audit ACK; decision not recorded")
         return 201, {"ok": True, "approval": record}
 
     def check(self, approval_id: str, body: object) -> tuple[int, dict]:
@@ -215,25 +236,29 @@ class ApprovalService:
         except ValidationError as err:
             return _deny("invalid_request", str(err))
         now = iso(self.clock())
-        with self.store.write() as con:
-            row = con.execute("SELECT * FROM approvals WHERE approval_id = ?", (approval_id,)).fetchone()
-            row = dict(row) if row is not None else None
-            reason = _evaluate(row, request, now)
-            if reason is not None:
-                status = 404 if reason == "approval_missing" else DENY_STATUS
-                return _deny(reason, f"approval not usable: {reason}", status)  # rollback: no change
-            event = {"event": "approval_consume", "approval_id": approval_id,
-                     "incident_id": request["incident_id"], "service": request["service"],
-                     "action": request["action"], "action_binding": row["action_binding"],
-                     "decided_by": row["approver"], "time": now}
-            if not self.audit.ack(event):
-                return _deny("audit_ack_missing", "no durable Audit ACK; approval not consumed")
-            cur = con.execute(
-                "UPDATE approvals SET state = 'consumed', consumed_at = ? "
-                "WHERE approval_id = ? AND state = 'approved' AND expires_at > ?",
-                (now, approval_id, now))
-            if cur.rowcount != 1:
-                return _deny("approval_already_consumed", "approval was consumed concurrently")
-            row["state"] = "consumed"
-            row["consumed_at"] = now
+        try:
+            with self.store.write() as con:
+                row = con.execute("SELECT * FROM approvals WHERE approval_id = ?", (approval_id,)).fetchone()
+                row = dict(row) if row is not None else None
+                reason = _evaluate(row, request, now)
+                if reason is not None:
+                    status = 404 if reason == "approval_missing" else DENY_STATUS
+                    return _deny(reason, f"approval not usable: {reason}", status)  # no writes: nothing to roll back
+                event = {"event": "approval_consume", "event_id": uuid.uuid4().hex,
+                         "approval_id": approval_id, "incident_id": request["incident_id"],
+                         "service": request["service"], "action": request["action"],
+                         "action_binding": row["action_binding"], "decided_by": row["approver"],
+                         "time": now}
+                if not self._acked(event):
+                    raise AuditUnavailable()
+                cur = con.execute(
+                    "UPDATE approvals SET state = 'consumed', consumed_at = ? "
+                    "WHERE approval_id = ? AND state = 'approved' AND expires_at > ?",
+                    (now, approval_id, now))
+                if cur.rowcount != 1:
+                    return _deny("approval_already_consumed", "approval was consumed concurrently")
+                row["state"] = "consumed"
+                row["consumed_at"] = now
+        except AuditUnavailable:
+            return _deny("audit_ack_missing", "no durable Audit ACK; approval not consumed")
         return 200, {"ok": True, "decision": "allow", "approval": row}

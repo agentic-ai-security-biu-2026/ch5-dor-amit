@@ -108,8 +108,8 @@ class ApprovalLogicTests(unittest.TestCase):
     def test_consume_asks_audit_for_the_exact_event(self) -> None:
         apr = self.decide()
         self.svc.consume(apr, self.request())
-        self.assertEqual(len(self.ack.events), 1)
-        event = self.ack.events[0]
+        self.assertEqual([e["event"] for e in self.ack.events], ["approval_create", "approval_consume"])
+        event = self.ack.events[-1]
         self.assertEqual(event["event"], "approval_consume")
         self.assertEqual(event["approval_id"], apr)
         self.assertEqual(event["action_binding"], binding_for(ARGS))
@@ -122,7 +122,8 @@ class ApprovalLogicTests(unittest.TestCase):
         self.assertEqual((status, body["reason_code"]), (403, "approval_expired"))
         self.assertEqual(self.svc.check(apr, self.request())[1]["reason_code"], "approval_expired")
         self.assertEqual(self.svc.store.read(apr)["state"], "approved")
-        self.assertEqual(self.ack.events, [])  # no audit event for an unusable approval
+        # only the create event exists: no consume event for an unusable approval
+        self.assertEqual([e["event"] for e in self.ack.events], ["approval_create"])
 
     def test_one_second_before_expiry_still_usable(self) -> None:
         apr = self.decide()
@@ -162,16 +163,16 @@ class ApprovalLogicTests(unittest.TestCase):
 
     # --- audit ACK fails closed ----------------------------------------------------------
     def test_missing_audit_ack_fails_closed(self) -> None:
+        apr = self.decide()  # create is acked
         self.svc.audit = NoAuditService()
-        apr = self.decide()
         status, body = self.svc.consume(apr, self.request())
         self.assertEqual((status, body["reason_code"]), (503, "audit_ack_missing"))
         self.assertTrue(body["error"]["retryable"])
         self.assertEqual(self.store_state(apr), "approved")  # not consumed
 
     def test_rejecting_audit_ack_leaves_approval_usable(self) -> None:
+        apr = self.decide()  # create is acked
         self.svc.audit = FakeAck(False)
-        apr = self.decide()
         self.assertEqual(self.svc.consume(apr, self.request())[1]["reason_code"], "audit_ack_missing")
         self.svc.audit = FakeAck(True)
         self.assertEqual(self.svc.consume(apr, self.request())[0], 200)

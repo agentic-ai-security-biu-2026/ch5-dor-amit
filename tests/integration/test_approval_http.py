@@ -24,6 +24,7 @@ from watchtower.tools.backend import execute
 ONCALL = secrets.token_hex(32)
 POLICY = secrets.token_hex(32)
 HARNESS = secrets.token_hex(32)  # not an approval-interface caller: must be rejected
+APPROVAL_IF = secrets.token_hex(32)  # approval_interface's own outbound token (audit client)
 ARGS = {"service": "payment-worker", "reason": "outage", "incident_id": "inc-http-1", "evidence_ref": "diag-1"}
 DECIDE = {"incident_id": "inc-http-1", "service": "payment-worker", "action": "restart_service",
           "args": ARGS, "decision": "approved"}
@@ -57,6 +58,7 @@ class ApprovalHttpTests(unittest.TestCase):
         cls._tmp = tempfile.TemporaryDirectory()
         root = Path(cls._tmp.name)
         env = {"WATCHTOWER_TOKEN_ONCALL_ENGINEER": ONCALL, "WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": POLICY,
+               "WATCHTOWER_TOKEN_APPROVAL_INTERFACE": APPROVAL_IF,
                "APPROVAL_DB": str(root / "approvals.sqlite3")}
         cls.config = load_config(env)
         # Default server: no Audit Service, so consume must fail closed.
@@ -78,7 +80,12 @@ class ApprovalHttpTests(unittest.TestCase):
         cls._tmp.cleanup()
 
     def create(self, token: str | None = ONCALL, body: dict = DECIDE) -> tuple[int, dict]:
-        return call(f"{self.base}/approvals", body, token)
+        # Creates go to the acked server: without an Audit ACK, create fails closed (see below).
+        return call(f"{self.acked_base}/approvals", body, token)
+
+    def test_create_without_audit_ack_fails_closed(self) -> None:
+        status, body = call(f"{self.base}/approvals", DECIDE, ONCALL)
+        self.assertEqual((status, body["reason_code"]), (503, "audit_ack_missing"))
 
     # --- identity on routes -------------------------------------------------------
     def test_missing_or_unknown_identity_is_401(self) -> None:
@@ -147,6 +154,7 @@ class ApprovalHttpTests(unittest.TestCase):
     def test_identity_disabled_anonymous_cannot_create_or_consume(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             env = {"WATCHTOWER_SCOPED_DISABLE_IDENTITY": "1", "WATCHTOWER_TEST_MODE": "isolated_synthetic",
+                   "WATCHTOWER_TOKEN_APPROVAL_INTERFACE": APPROVAL_IF,
                    "APPROVAL_DB": str(Path(tmp) / "approvals.sqlite3")}
             cfg = load_config(env)
             server = create_server(cfg, host="127.0.0.1", port=0)
@@ -162,12 +170,15 @@ class ApprovalHttpTests(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
 
-    def test_service_refuses_to_start_without_both_tokens(self) -> None:
+    def test_service_refuses_to_start_without_all_three_tokens(self) -> None:
         from watchtower.approval.server import ConfigError
         with self.assertRaises(ConfigError):
             load_config({"WATCHTOWER_TOKEN_ONCALL_ENGINEER": ONCALL})
         with self.assertRaises(ConfigError):
             load_config({"WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": POLICY})
+        with self.assertRaises(ConfigError):
+            load_config({"WATCHTOWER_TOKEN_ONCALL_ENGINEER": ONCALL,
+                         "WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": POLICY})
 
 
 class RestartStillDeniedTests(unittest.TestCase):
