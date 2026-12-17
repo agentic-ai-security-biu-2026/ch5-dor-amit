@@ -1,4 +1,4 @@
-"""Alert construction and validation against docs/contracts/alert_contract.md (DRAFT).
+"""Alert construction and validation against watchtower/contracts/alert_contract.md (DRAFT).
 
 Validation here is what the Monitoring System guarantees before it writes an
 alert. Harness-side ingress validation (Layer 2, Owner A) is a separate check.
