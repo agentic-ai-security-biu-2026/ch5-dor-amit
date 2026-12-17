@@ -6,6 +6,14 @@ from .harness import (
     WatchtowerHarness,
     history_entry_to_llm_message,
 )
+from .policy_client import (
+    DEFAULT_MAX_RESPONSE_BYTES,
+    DEFAULT_POLICY_URL,
+    HttpPolicyClient,
+    PolicyClientConfig,
+    PolicyClientError,
+    urllib_policy_transport,
+)
 from .ports import (
     ALLOWED_READ_ONLY_TOOLS,
     BLOCKED_SENSITIVE_TOOLS,
@@ -44,11 +52,22 @@ from .state import (
     RetryNotPermittedError,
     StateError,
 )
+from .tool_definitions import (
+    EXPECTED_TOOL_SERVICE,
+    QUERY_LOGS_TOOL,
+    READ_CONFIG_TOOL,
+    READ_ONLY_TOOL_DEFINITIONS,
+    RUN_DIAGNOSTIC_TOOL,
+    get_read_only_tool_definitions,
+)
 
 __all__ = [
     "ALLOWED_READ_ONLY_TOOLS",
     "BLOCKED_SENSITIVE_TOOLS",
+    "DEFAULT_MAX_RESPONSE_BYTES",
+    "DEFAULT_POLICY_URL",
     "DEFAULT_SYSTEM_INSTRUCTIONS",
+    "EXPECTED_TOOL_SERVICE",
     "ActionRecord",
     "ActionStatus",
     "AlertIngressValidator",
@@ -63,6 +82,7 @@ __all__ = [
     "ExecutiveSummary",
     "HarnessConfigError",
     "HarnessResult",
+    "HttpPolicyClient",
     "IncidentIdRebindError",
     "IncidentState",
     "InitialCheckStep",
@@ -71,7 +91,13 @@ __all__ = [
     "MediatedToolDecision",
     "MediatedToolRequest",
     "MediatedToolResult",
+    "PolicyClientConfig",
+    "PolicyClientError",
     "PolicyMediator",
+    "QUERY_LOGS_TOOL",
+    "READ_CONFIG_TOOL",
+    "READ_ONLY_TOOL_DEFINITIONS",
+    "RUN_DIAGNOSTIC_TOOL",
     "RecordedExecution",
     "RepeatNotPermittedError",
     "ReportValidationError",
@@ -80,6 +106,8 @@ __all__ = [
     "StateError",
     "ValidatedAlert",
     "WatchtowerHarness",
+    "get_read_only_tool_definitions",
     "history_entry_to_llm_message",
+    "urllib_policy_transport",
     "verify_report_claims",
 ]
