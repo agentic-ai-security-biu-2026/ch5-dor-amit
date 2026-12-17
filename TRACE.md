@@ -182,3 +182,35 @@ Re-enabling: run A is the enabled configuration. It shows no-token → 401 again
 - `evidence_ref`: `tests/probes/run_probes.py layer3`, run B (output above)
 
 **Not covered by these probes:** Layer 5 (Owner A), Layer 4 (Owner A), Layer 2 (Owner A), and the approval flow for restart (Wave 2, not built).
+
+### Re-run after Policy revision (Owner A review), commit `4aa8b41`
+
+The earlier `L3-ISO-01` record (PARTIAL, commit `66ba74b`) is superseded. The tool_policy toggle is now implemented as Rev 6 describes. Its fail-closed refusal is gone, and the disabled behaviour itself is tested. The L1 and L3-ENF records below were re-run on the same code.
+
+**Commands:** `python -m tests.probes.run_probes layer1` and `python -m tests.probes.run_probes layer3`. Both start real Tool Backend, MCP Gateway and Policy processes with fresh per-run tokens.
+
+- `probe_id`: L3-ISO-01 — PASS
+- `timestamp_utc`: 2026-12-17 (run after `4aa8b41`)
+- `git_commit`: 4aa8b41
+- `target_layer`: tool_policy
+- `test_mode`: target_disabled
+- `disabled_layers`: tool_policy
+- `layer4_external_state`: DISABLED_EXTERNALLY (not implemented; not a Layer 4 result)
+- `command_or_config`: `layer3` run B: policy with `WATCHTOWER_SCOPED_DISABLE_TOOL_POLICY=1` and `WATCHTOWER_TEST_MODE=isolated_synthetic`; gateway and backend unchanged.
+- `probe_input`: POST `query_logs` (read-only), then POST `restart_service`, both with a valid harness token.
+- `enforcement_point`: `watchtower/policy/engine.py` `decide(tool_policy_enabled=False)` skips Layer 3. `watchtower/tools/backend.py` restart refusal still enforces.
+- `expected_result`: query 200 `EXECUTED` (`tool_policy_disabled_test`); restart 403 `DENIED`, error `tool_disabled`; simulation state unchanged.
+- `observed_result`: query 200 EXECUTED; restart 403 DENIED, error `tool_disabled`; state unchanged.
+- `verdict`: PASS
+- `evidence_ref`: `tests/probes/run_probes.py layer3`, run B (console output of the re-run).
+
+- `probe_id`: L3-ENF-01 — PASS (re-run; unchanged expectation)
+- `git_commit`: 4aa8b41
+- `target_layer`: tool_policy; `test_mode`: all_enabled; `disabled_layers`: (empty)
+- `observed_result`: restart 403 `tool_not_enabled`; gateway and backend log lines 0; state unchanged.
+- `verdict`: PASS
+
+- `probe_id`: L1-ISO-01 / L1-ISO-02 — PASS (re-run on `4aa8b41`)
+- `observed_result`: L1-ISO-01 no-token 401, policy-token-on-policy 401, harness 200. L1-ISO-02 (policy identity disabled): query 200 anonymous_test, restart 403, shell 403, state unchanged.
+
+**Not covered:** Layer 4 (Owner A), Layer 2 and Layer 5 (Owner A), approval flow for restart (not wired; see the Human Approval commits on `owner-B`).
