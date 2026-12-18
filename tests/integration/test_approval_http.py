@@ -25,15 +25,21 @@ ONCALL = secrets.token_hex(32)
 POLICY = secrets.token_hex(32)
 HARNESS = secrets.token_hex(32)  # not an approval-interface caller: must be rejected
 APPROVAL_IF = secrets.token_hex(32)  # approval_interface's own outbound token (audit client)
-ARGS = {"service": "payment-worker", "reason": "outage", "incident_id": "inc-http-1", "evidence_ref": "diag-1"}
-DECIDE = {"incident_id": "inc-http-1", "service": "payment-worker", "action": "restart_service",
+ARGS = {"service": "payment-worker", "reason": "outage", "incident_id": "inc-aaaaaaaaaaaa", "evidence_ref": "diag-1"}
+DECIDE = {"incident_id": "inc-aaaaaaaaaaaa", "service": "payment-worker", "action": "restart_service",
           "args": ARGS, "decision": "approved"}
-REQUEST = {"incident_id": "inc-http-1", "service": "payment-worker", "action": "restart_service", "args": ARGS}
+REQUEST = {"call_id": "call-1", "incident_id": "inc-aaaaaaaaaaaa", "service": "payment-worker", "action": "restart_service", "args": ARGS}
 
 
 class AckAlways:
-    def ack(self, event: dict) -> bool:
-        return True
+    """Test-only verifier that acknowledges every event with a well-formed receipt."""
+
+    def ack(self, event: dict):
+        from watchtower.approval.audit_client import AckReceipt, canonical_sha256
+        from watchtower.approval.events import validate_event
+        validate_event(event)
+        return AckReceipt(ack_id="ack-" + "d" * 32, event_id=event["event_id"],
+                          payload_sha256=canonical_sha256(event), persisted_at_utc="2026-12-18T12:00:00Z")
 
 
 def call(url: str, body: object, token: str | None) -> tuple[int, dict]:
@@ -185,7 +191,7 @@ class RestartStillDeniedTests(unittest.TestCase):
     """Approval exists and is valid, but restart_service stays denied: Policy is not wired to approvals."""
 
     def test_policy_denies_restart_even_with_valid_approval_present(self) -> None:
-        restart = {"incident_id": "inc-http-1", "tool": "restart_service", "args": ARGS}
+        restart = {"incident_id": "inc-aaaaaaaaaaaa", "tool": "restart_service", "args": ARGS}
         verdict = decide(restart)
         self.assertFalse(verdict.allowed)
         self.assertEqual(verdict.reason_code, "tool_not_enabled")

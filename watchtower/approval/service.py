@@ -4,14 +4,18 @@ Stdlib only. This module does NOT enable restart_service. Policy does not call i
 yet, and restart_service stays denied at Policy and at the Tool Backend. What it
 provides is:
 
-  create(approver, body)   record an on-call decision (approved or denied)
-  check(approval_id, body) read-only: is this approval valid, unused, unexpired, and bound to these args?
-  consume(approval_id, body) atomically move approved -> consumed, after an audit acknowledgment
+  create(approver, body)    record an on-call decision (approved or denied)
+  check(approval_id, body)  read-only: is this approval valid, unused, unexpired, and bound to these args?
+  consume(approval_id, body) atomically move approved -> consumed, after a durable Audit ACK
 
-Both create and consume need a durable Audit ACK, written inside the same transaction as the
-change. If the ACK is missing, unverifiable, or raises, the change is rolled back and the request
-is refused (fail closed). The default verifier, NoAuditService, always reports "no ACK". The real
-verifier is audit_client.AuditClient, configured by APPROVAL_AUDIT_URL. Tests inject a verifier.
+Both create and consume need a durable Audit ACK (audit contract section 4.1). If the ACK is
+missing, unverifiable, or raises, the change is rolled back and the request is refused (fail closed).
+The default verifier, NoAuditService, always reports "no ACK". The real verifier is
+audit_client.AuditClient, configured by APPROVAL_AUDIT_URL. Tests inject a verifier.
+
+Phase 2 event handling: every audit event is built by events.build_event (contract 2.2 envelope) and
+uses a catalog event type (contract 3.2). A failed consume attempt is audited as
+approval_consume_attempted. An Audit failure there does not change the deny.
 """
 from __future__ import annotations
 
@@ -22,6 +26,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Protocol
 
+from .audit_client import AckReceipt
+from .events import EventError, build_event
 from .store import ApprovalStore
 
 SERVICE_NAME = "payment-worker"
@@ -31,9 +37,11 @@ LIFETIME = timedelta(minutes=10)  # approval contract, section 5 (proposed defau
 ARG_KEYS = frozenset({"service", "reason", "incident_id", "evidence_ref"})
 ARG_TEXT_MAX = 300
 DECIDE_KEYS = frozenset({"incident_id", "service", "action", "args", "decision"})
-REQUEST_KEYS = frozenset({"incident_id", "service", "action", "args"})
+REQUEST_KEYS = frozenset({"call_id", "incident_id", "service", "action", "args"})
 DECISIONS = ("approved", "denied")
-INCIDENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+# Canonical incident id (approval contract section 4: "inc-<hex>"; audit contract 2.2 regex).
+INCIDENT_ID_RE = re.compile(r"^inc-[0-9a-f]{12,64}$")
+CALL_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 APPROVAL_ID_RE = re.compile(r"^apr-[0-9a-f]{32}$")
 
 REASON_STATUS = {
@@ -53,15 +61,15 @@ class AuditUnavailable(Exception):
 
 
 class AuditAckVerifier(Protocol):
-    def ack(self, event: dict) -> bool:
-        """Return True only for a durable acknowledgment from the Audit Service."""
+    def ack(self, event: dict) -> AckReceipt | None:
+        """Return a verified AckReceipt only for a durable acknowledgment; None otherwise."""
 
 
 class NoAuditService:
-    """Default verifier: no Audit Service exists yet, so no ACK. Fails closed."""
+    """Default verifier: no Audit Service is configured, so no ACK. Fails closed."""
 
-    def ack(self, event: dict) -> bool:
-        return False
+    def ack(self, event: dict) -> AckReceipt | None:
+        return None
 
 
 def utc_now() -> datetime:
@@ -109,7 +117,7 @@ def _validate_args(args: object, incident_id: str) -> dict:
 def _validate_common(body: dict) -> tuple[str, dict]:
     incident_id = body["incident_id"]
     if not isinstance(incident_id, str) or not INCIDENT_ID_RE.match(incident_id):
-        raise ValidationError("incident_id must match ^[A-Za-z0-9_-]{1,64}$")
+        raise ValidationError("incident_id must be canonical inc-<12-64 lowercase hex>")
     if body["service"] != SERVICE_NAME:
         raise ValidationError("service must be payment-worker")
     if body["action"] != ACTION:
@@ -128,8 +136,11 @@ def validate_decide(body: object) -> dict:
 
 def validate_request(body: object) -> dict:
     data = _require_keys(body, REQUEST_KEYS)
+    if not isinstance(data["call_id"], str) or not CALL_ID_RE.match(data["call_id"]):
+        raise ValidationError("call_id must match ^[A-Za-z0-9_-]{1,64}$")
     incident_id, args = _validate_common(data)
-    return {"incident_id": incident_id, "service": SERVICE_NAME, "action": ACTION, "args": args}
+    return {"call_id": data["call_id"], "incident_id": incident_id, "service": SERVICE_NAME,
+            "action": ACTION, "args": args}
 
 
 def validate_approval_id(approval_id: str) -> str:
@@ -174,8 +185,9 @@ class ApprovalService:
         self.clock = clock
 
     def _acked(self, event: dict) -> bool:
+        """True only for a verified AckReceipt. Anything else (None, False, raise) is a missing ACK."""
         try:
-            return self.audit.ack(event) is True
+            return isinstance(self.audit.ack(event), AckReceipt)
         except Exception:  # noqa: BLE001 - any verifier failure is a missing ACK
             return False
 
@@ -200,11 +212,16 @@ class ApprovalService:
             "expires_at": iso(decided + LIFETIME),
             "consumed_at": None,
         }
-        event = {"event": "approval_create", "event_id": uuid.uuid4().hex,
-                 "approval_id": record["approval_id"], "incident_id": record["incident_id"],
-                 "service": record["service"], "action": record["action"],
-                 "action_binding": record["action_binding"], "decision": record["decision"],
-                 "decided_by": approver, "time": record["decided_at"]}
+        try:
+            event = build_event(
+                event_type="approval_decision_recorded", severity="info",
+                incident_id=record["incident_id"], actor=approver,
+                actor_provenance="asserted_human_approver", action=ACTION,
+                decision=record["decision"], reason_code=f"human_{record['decision']}",
+                correlation_id=record["approval_id"], occurred_at_utc=record["decided_at"],
+                metadata={"action_binding": record["action_binding"]})
+        except EventError as err:
+            return _deny("invalid_request", f"audit event rejected locally: {err}")
         try:
             with self.store.write() as con:
                 cols = ", ".join(record)
@@ -228,6 +245,17 @@ class ApprovalService:
         return 200, {"ok": True, "valid": reason is None, "reason_code": reason or "allowed_approval",
                      "approval_id": approval_id}
 
+    def _attempt_event(self, approval_id: str, request: dict, reason: str, now: str) -> dict | None:
+        try:
+            return build_event(
+                event_type="approval_consume_attempted", severity="warning",
+                incident_id=request["incident_id"], actor="policy_enforcement",
+                actor_provenance="delegated_caller", action=ACTION, decision="rejected",
+                reason_code=reason, correlation_id=approval_id, occurred_at_utc=now,
+                metadata={"call_id": request["call_id"]})
+        except EventError:
+            return None
+
     def consume(self, approval_id: str, body: object) -> tuple[int, dict]:
         """Atomically approved -> consumed. Only after the Audit ACK. Fails closed on any problem."""
         try:
@@ -242,13 +270,23 @@ class ApprovalService:
                 row = dict(row) if row is not None else None
                 reason = _evaluate(row, request, now)
                 if reason is not None:
+                    # Failed attempt: audited best-effort. The deny stands whether or not Audit records it.
+                    attempt = self._attempt_event(approval_id, request, reason, now)
+                    recorded = attempt is not None and self._acked(attempt)
                     status = 404 if reason == "approval_missing" else DENY_STATUS
-                    return _deny(reason, f"approval not usable: {reason}", status)  # no writes: nothing to roll back
-                event = {"event": "approval_consume", "event_id": uuid.uuid4().hex,
-                         "approval_id": approval_id, "incident_id": request["incident_id"],
-                         "service": request["service"], "action": request["action"],
-                         "action_binding": row["action_binding"], "decided_by": row["approver"],
-                         "time": now}
+                    code, out = _deny(reason, f"approval not usable: {reason}", status)
+                    out["attempt_audit_recorded"] = recorded
+                    return code, out  # no state write: nothing to roll back
+                try:
+                    event = build_event(
+                        event_type="approval_consumed", severity="high",
+                        incident_id=request["incident_id"], actor="policy_enforcement",
+                        actor_provenance="delegated_caller", action=ACTION, decision="consumed",
+                        reason_code="approval_consumed", correlation_id=approval_id,
+                        occurred_at_utc=now,
+                        metadata={"action_binding": row["action_binding"], "call_id": request["call_id"]})
+                except EventError as err:
+                    return _deny("invalid_request", f"audit event rejected locally: {err}")
                 if not self._acked(event):
                     raise AuditUnavailable()
                 cur = con.execute(

@@ -18,6 +18,8 @@ Environment:
   WATCHTOWER_TOKEN_APPROVAL_INTERFACE   required (outbound, to the Audit Service)
   WATCHTOWER_SCOPED_DISABLE_IDENTITY=1 + WATCHTOWER_TEST_MODE=isolated_synthetic
                                         test-only: anonymous traffic, see identity_contract.md
+  APPROVAL_AUDIT_URL       https:// base URL of the Audit Service (http:// only on loopback in isolated test mode)
+  APPROVAL_AUDIT_CA_FILE   optional CA bundle for the Audit Service certificate
   APPROVAL_AUDIT_URL unset or empty -> no Audit Service: every create and consume fails closed
                      (503 audit_ack_missing). Set it to the Audit Service base URL to use it.
   APPROVAL_HOST      default 127.0.0.1
@@ -35,6 +37,7 @@ import re
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from watchtower.identity.registry import IdentityConfigError, Inbound, load_receiver_auth
 from watchtower.identity.request_log import log_identity_check
@@ -66,8 +69,13 @@ def load_config(env: dict | None = None) -> dict:
         raise ConfigError(str(err)) from err
     audit_url = (env.get("APPROVAL_AUDIT_URL") or "").strip()
     if audit_url:
+        # Plain http:// is a test-only exception: loopback address in an isolated synthetic run.
+        plain_ok = (env.get("WATCHTOWER_TEST_MODE") == "isolated_synthetic"
+                    and urlsplit(audit_url).hostname in ("127.0.0.1", "localhost"))
         try:
-            audit = AuditClient(audit_url, outbound_token)
+            audit = AuditClient(audit_url, outbound_token,
+                                ca_file=(env.get("APPROVAL_AUDIT_CA_FILE") or "").strip() or None,
+                                allow_plain_http=plain_ok)
         except ValueError as err:
             raise ConfigError(str(err)) from err
     else:

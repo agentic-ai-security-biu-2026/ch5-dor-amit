@@ -26,6 +26,11 @@ class FakeAuditVerifier:
                 "in an isolated synthetic test run")
         self.events: list[dict] = []
 
-    def ack(self, event: dict) -> bool:
+    def ack(self, event: dict):
+        from watchtower.approval.audit_client import AckReceipt, canonical_sha256
+        from watchtower.approval.events import validate_event
+        validate_event(event)  # the fake still enforces the envelope, like the real service
         self.events.append(dict(event))
-        return True
+        return AckReceipt(ack_id="ack-" + "0" * 31 + str(len(self.events) % 10),
+                          event_id=event["event_id"], payload_sha256=canonical_sha256(event),
+                          persisted_at_utc="2026-12-18T12:00:00Z")

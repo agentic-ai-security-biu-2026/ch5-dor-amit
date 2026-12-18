@@ -28,10 +28,10 @@ from watchtower.tools.backend import execute
 ONCALL = secrets.token_hex(32)
 POLICY = secrets.token_hex(32)
 APPROVAL_IF = secrets.token_hex(32)
-INC = "inc-flow-1"
+INC = "inc-bbbbbbbbbbbb"
 ARGS = {"service": "payment-worker", "reason": "outage confirmed", "incident_id": INC,
         "evidence_ref": "diag-flow-1"}
-CONSUME_BODY = {"incident_id": INC, "service": "payment-worker", "action": "restart_service", "args": ARGS}
+CONSUME_BODY = {"call_id": "call-flow-1", "incident_id": INC, "service": "payment-worker", "action": "restart_service", "args": ARGS}
 
 
 def call(url: str, body: object, token: str) -> tuple[int, dict]:
@@ -116,9 +116,9 @@ class ApprovalFlowTests(unittest.TestCase):
         self.assertEqual((status, body["reason_code"]), (403, "approval_denied"))
 
     def test_audit_events_are_recorded_for_create_and_consume(self) -> None:
-        events = [e["event"] for e in self.fake.events]
-        self.assertIn("approval_create", events)
-        self.assertIn("approval_consume", events)
+        events = [e["event_type"] for e in self.fake.events]
+        self.assertIn("approval_decision_recorded", events)
+        self.assertIn("approval_consumed", events)
 
     def test_no_audit_service_fails_closed_end_to_end(self) -> None:
         with mock.patch.dict(os.environ, {"WATCHTOWER_TOKEN_ONCALL_ENGINEER": ONCALL}):

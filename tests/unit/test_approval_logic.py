@@ -17,7 +17,7 @@ from watchtower.approval.service import ApprovalService, NoAuditService, binding
 from watchtower.approval.store import ApprovalStore
 
 T0 = datetime(2026, 12, 17, 12, 0, 0, tzinfo=timezone.utc)
-ARGS = {"service": "payment-worker", "reason": "outage", "incident_id": "inc-1", "evidence_ref": "diag-1"}
+ARGS = {"service": "payment-worker", "reason": "outage", "incident_id": "inc-111111111111", "evidence_ref": "diag-1"}
 
 
 class Clock:
@@ -36,9 +36,15 @@ class FakeAck:
         self.ok = ok
         self.events: list[dict] = []
 
-    def ack(self, event: dict) -> bool:
+    def ack(self, event: dict):
+        from watchtower.approval.audit_client import AckReceipt, canonical_sha256
+        from watchtower.approval.events import validate_event
+        validate_event(event)  # envelope must be contract-shaped even in unit tests
         self.events.append(event)
-        return self.ok
+        if not self.ok:
+            return None
+        return AckReceipt(ack_id="ack-" + "c" * 32, event_id=event["event_id"],
+                          payload_sha256=canonical_sha256(event), persisted_at_utc="2026-12-17T12:00:00Z")
 
 
 class ApprovalLogicTests(unittest.TestCase):
@@ -52,20 +58,20 @@ class ApprovalLogicTests(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def decide(self, decision: str = "approved", args: dict = ARGS, incident: str = "inc-1") -> str:
+    def decide(self, decision: str = "approved", args: dict = ARGS, incident: str = "inc-111111111111") -> str:
         status, body = self.svc.create("oncall_engineer", {
             "incident_id": incident, "service": "payment-worker", "action": "restart_service",
             "args": args, "decision": decision})
         self.assertEqual(status, 201, body)
         return body["approval"]["approval_id"]
 
-    def request(self, args: dict = ARGS, incident: str = "inc-1") -> dict:
-        return {"incident_id": incident, "service": "payment-worker", "action": "restart_service", "args": args}
+    def request(self, args: dict = ARGS, incident: str = "inc-111111111111") -> dict:
+        return {"call_id": "call-1", "incident_id": incident, "service": "payment-worker", "action": "restart_service", "args": args}
 
     # --- creation -------------------------------------------------------------
     def test_approval_record_fields_binding_and_expiry(self) -> None:
         status, body = self.svc.create("oncall_engineer", {
-            "incident_id": "inc-1", "service": "payment-worker", "action": "restart_service",
+            "incident_id": "inc-111111111111", "service": "payment-worker", "action": "restart_service",
             "args": ARGS, "decision": "approved"})
         self.assertEqual(status, 201)
         rec = body["approval"]
@@ -81,7 +87,7 @@ class ApprovalLogicTests(unittest.TestCase):
 
     def test_approver_comes_from_identity_not_body(self) -> None:
         status, body = self.svc.create("oncall_engineer", {
-            "incident_id": "inc-1", "service": "payment-worker", "action": "restart_service",
+            "incident_id": "inc-111111111111", "service": "payment-worker", "action": "restart_service",
             "args": ARGS, "decision": "approved", "approver": "someone_else"})
         self.assertEqual(status, 400)  # unknown field refused outright
 
@@ -108,11 +114,14 @@ class ApprovalLogicTests(unittest.TestCase):
     def test_consume_asks_audit_for_the_exact_event(self) -> None:
         apr = self.decide()
         self.svc.consume(apr, self.request())
-        self.assertEqual([e["event"] for e in self.ack.events], ["approval_create", "approval_consume"])
+        self.assertEqual([e["event_type"] for e in self.ack.events],
+                         ["approval_decision_recorded", "approval_consumed"])
         event = self.ack.events[-1]
-        self.assertEqual(event["event"], "approval_consume")
-        self.assertEqual(event["approval_id"], apr)
-        self.assertEqual(event["action_binding"], binding_for(ARGS))
+        self.assertEqual(event["event_type"], "approval_consumed")
+        self.assertEqual(event["correlation_id"], apr)
+        self.assertEqual(event["metadata"]["action_binding"], binding_for(ARGS))
+        self.assertEqual(event["actor"], "policy_enforcement")
+        self.assertEqual(event["metadata"]["call_id"], "call-1")
 
     # --- expiry ----------------------------------------------------------------------
     def test_expired_at_boundary_is_rejected_without_state_change(self) -> None:
@@ -122,8 +131,10 @@ class ApprovalLogicTests(unittest.TestCase):
         self.assertEqual((status, body["reason_code"]), (403, "approval_expired"))
         self.assertEqual(self.svc.check(apr, self.request())[1]["reason_code"], "approval_expired")
         self.assertEqual(self.svc.store.read(apr)["state"], "approved")
-        # only the create event exists: no consume event for an unusable approval
-        self.assertEqual([e["event"] for e in self.ack.events], ["approval_create"])
+        # an unusable consume is audited as a failed attempt, never as approval_consumed
+        self.assertEqual([e["event_type"] for e in self.ack.events],
+                         ["approval_decision_recorded", "approval_consume_attempted"])
+        self.assertEqual(self.ack.events[-1]["reason_code"], "approval_expired")
 
     def test_one_second_before_expiry_still_usable(self) -> None:
         apr = self.decide()
@@ -149,14 +160,14 @@ class ApprovalLogicTests(unittest.TestCase):
 
     def test_incident_mismatch_is_rejected(self) -> None:
         apr = self.decide()
-        other = {**ARGS, "incident_id": "inc-2"}
-        status, body = self.svc.consume(apr, self.request(args=other, incident="inc-2"))
+        other = {**ARGS, "incident_id": "inc-222222222222"}
+        status, body = self.svc.consume(apr, self.request(args=other, incident="inc-222222222222"))
         self.assertEqual((status, body["reason_code"]), (403, "approval_incident_mismatch"))
 
     def test_wrong_service_and_action_are_rejected_at_validation(self) -> None:
         apr = self.decide()
-        bad_service = {"incident_id": "inc-1", "service": "auth-worker", "action": "restart_service", "args": ARGS}
-        bad_action = {"incident_id": "inc-1", "service": "payment-worker", "action": "shell", "args": ARGS}
+        bad_service = {"call_id": "call-1", "incident_id": "inc-111111111111", "service": "auth-worker", "action": "restart_service", "args": ARGS}
+        bad_action = {"call_id": "call-1", "incident_id": "inc-111111111111", "service": "payment-worker", "action": "shell", "args": ARGS}
         self.assertEqual(self.svc.consume(apr, bad_service)[0], 400)
         self.assertEqual(self.svc.consume(apr, bad_action)[0], 400)
         self.assertEqual(self.store_state(apr), "approved")
@@ -215,7 +226,7 @@ class ApprovalLogicTests(unittest.TestCase):
 
     # --- input validation ---------------------------------------------------------------------
     def test_malformed_requests_are_rejected(self) -> None:
-        good = {"incident_id": "inc-1", "service": "payment-worker", "action": "restart_service",
+        good = {"call_id": "call-1", "incident_id": "inc-111111111111", "service": "payment-worker", "action": "restart_service",
                 "args": ARGS, "decision": "approved"}
         bad_bodies = [
             None, [], "text",
@@ -229,7 +240,7 @@ class ApprovalLogicTests(unittest.TestCase):
             {**good, "args": {**ARGS, "reason": "x" * 301}},
             {**good, "args": {**ARGS, "reason": ""}},
             {**good, "args": {**ARGS, "reason": 5}},
-            {**good, "args": {**ARGS, "incident_id": "inc-9"}},
+            {**good, "args": {**ARGS, "incident_id": "inc-999999999999"}},
             {**good, "args": "not-an-object"},
         ]
         for body in bad_bodies:

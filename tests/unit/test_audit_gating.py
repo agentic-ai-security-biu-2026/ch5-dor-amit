@@ -52,7 +52,7 @@ class ConfigNeverSelectsFakeTests(unittest.TestCase):
         self.assertNotIsInstance(cfg["audit"], FakeAuditVerifier)
 
     def test_audit_url_selects_the_real_client(self) -> None:
-        cfg = load_config(dict(TOKENS, APPROVAL_AUDIT_URL="http://127.0.0.1:9"))
+        cfg = load_config(dict(TOKENS, APPROVAL_AUDIT_URL="https://audit.example.invalid"))
         self.assertIsInstance(cfg["audit"], AuditClient)
         self.assertNotIsInstance(cfg["audit"], FakeAuditVerifier)
 
