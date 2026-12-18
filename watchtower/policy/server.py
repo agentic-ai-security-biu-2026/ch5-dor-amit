@@ -17,6 +17,17 @@ Environment:
   GATEWAY_URL         default http://127.0.0.1:8091
   POLICY_HOST         default 127.0.0.1
   POLICY_PORT         default 8093
+  POLICY_STATE_DB    Policy's own SQLite state (diagnostic evidence, restart attempts);
+                      default watchtower/policy/runtime/policy_state.sqlite3
+  APPROVAL_URL        approval_interface base URL (https://; http:// only on loopback in isolated test mode)
+  APPROVAL_CA_FILE    optional CA bundle for approval_interface
+  POLICY_AUDIT_URL    Audit Service base URL (https://; same test-mode rule)
+  POLICY_AUDIT_CA_FILE optional CA bundle for the Audit Service
+
+Restart (Phase 4): restart_service is denied with tool_not_enabled unless
+restart.RESTART_PATH_ENABLED is True, which is a code constant and is False. When it is True, the
+request goes through restart.authorize_restart and never straight to the gateway. Without a configured
+Audit or approval URL, that path fails closed.
 """
 from __future__ import annotations
 
@@ -35,11 +46,20 @@ from watchtower.identity.registry import IdentityConfigError, load_receiver_auth
 from watchtower.identity.request_log import log_identity_check
 from watchtower.common.http_body import BodyLengthError, parse_content_length
 
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from watchtower.common.audit_client import AuditClient
+
+from . import restart as restart_path
+from .approval_client import ApprovalClient
 from .engine import ID_RE, decide
+from .state import PolicyState
 
 MAX_BODY_BYTES = 64 * 1024
 GATEWAY_TIMEOUT_SECONDS = 10
 SERVICE = "policy_enforcement"
+DEFAULT_STATE_DB = Path(__file__).resolve().parent / "runtime" / "policy_state.sqlite3"
 
 
 class ConfigError(RuntimeError):
@@ -70,17 +90,24 @@ def _error(tool, code: str, message: str, retryable: bool) -> dict:
     return {"ok": False, "tool": tool, "error": {"code": code, "message": message, "retryable": retryable}}
 
 
-def _stamp(body: dict, status: int, call_id, decision: str | None, reason: str | None) -> dict:
+def _stamp(body: dict, status: int, call_id, decision: str | None, reason: str | None,
+           execution_id: str | None = None) -> dict:
     out = dict(body)
     out.update({
         "call_id": call_id,
-        "execution_id": uuid.uuid4().hex,  # Policy-generated; NOT proof that a tool ran
+        "execution_id": execution_id or uuid.uuid4().hex,  # Policy-generated; NOT proof that a tool ran
         "timestamp_utc": _now(),
         "decision": decision,
         "reason_code": reason,
         "outcome": outcome_for(status, body),
     })
     return out
+
+
+def _remote_client_allowed_plain(url: str, env: dict) -> bool:
+    """Plain http:// only for a loopback address in an isolated synthetic test run (same rule as approval)."""
+    return (env.get("WATCHTOWER_TEST_MODE") == "isolated_synthetic"
+            and urlsplit(url).hostname in ("127.0.0.1", "localhost"))
 
 
 def load_config(env: dict | None = None) -> dict:
@@ -90,6 +117,20 @@ def load_config(env: dict | None = None) -> dict:
         toggles = load_service_toggles(SERVICE, env)
     except (IdentityConfigError, ToggleConfigError) as err:
         raise ConfigError(str(err)) from err
+    audit_url = (env.get("POLICY_AUDIT_URL") or "").strip()
+    approval_url = (env.get("APPROVAL_URL") or "").strip()
+    try:
+        # Optional: when absent, the restart path fails closed (no ACK, no consume). See make_handler.
+        audit = (AuditClient(audit_url, outbound_token,
+                             ca_file=(env.get("POLICY_AUDIT_CA_FILE") or "").strip() or None,
+                             allow_plain_http=_remote_client_allowed_plain(audit_url, env))
+                 if audit_url else None)
+        approval = (ApprovalClient(approval_url, outbound_token,
+                                   ca_file=(env.get("APPROVAL_CA_FILE") or "").strip() or None,
+                                   allow_plain_http=_remote_client_allowed_plain(approval_url, env))
+                    if approval_url else None)
+    except ValueError as err:
+        raise ConfigError(str(err)) from err
     return {
         "inbound": inbound,
         "outbound_token": outbound_token,
@@ -97,7 +138,24 @@ def load_config(env: dict | None = None) -> dict:
         "gateway_url": env.get("GATEWAY_URL", "http://127.0.0.1:8091").rstrip("/"),
         "host": env.get("POLICY_HOST", "127.0.0.1"),
         "port": int(env.get("POLICY_PORT", "8093")),
+        "state_path": Path(env.get("POLICY_STATE_DB") or DEFAULT_STATE_DB),
+        "audit": audit,
+        "approval": approval,
     }
+
+
+class _NoAuditSink:
+    """No Audit URL configured: every ACK is missing, so the restart path denies."""
+
+    def ack(self, event: dict):
+        return None
+
+
+class _NoApproval:
+    """No approval URL configured: consume is refused, so the restart path denies."""
+
+    def consume(self, approval_id: str, body: dict) -> tuple[int, dict]:
+        return 503, {"ok": False, "reason_code": "audit_ack_missing"}
 
 
 def forward_to_gateway(config: dict, tool: str, args: dict) -> tuple[int, dict]:
@@ -134,13 +192,23 @@ def forward_to_gateway(config: dict, tool: str, args: dict) -> tuple[int, dict]:
 def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
     inbound = config["inbound"]
     tool_policy_enabled = config["tool_policy_enabled"]
+    state = config.get("state") or PolicyState(config.get("state_path", DEFAULT_STATE_DB))
+    restart_deps = restart_path.RestartDeps(
+        state=state,
+        audit=config.get("audit") or _NoAuditSink(),
+        approval=config.get("approval") or _NoApproval(),
+        verifier=config.get("ack_verifier") or restart_path.UnavailableAckVerifier(),
+        forward=lambda tool, args: forward_to_gateway(config, tool, args),
+        classify=outcome_for,
+    )
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args: object) -> None:
             return
 
-        def _reply(self, status: int, body: dict, call_id=None, decision=None, reason=None) -> None:
-            raw = json.dumps(_stamp(body, status, call_id, decision, reason)).encode()
+        def _reply(self, status: int, body: dict, call_id=None, decision=None, reason=None,
+                   execution_id: str | None = None) -> None:
+            raw = json.dumps(_stamp(body, status, call_id, decision, reason, execution_id)).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
@@ -182,10 +250,26 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
             if not (isinstance(call_id, str) and ID_RE.match(call_id)):
                 call_id = None
 
-            verdict = decide(payload, tool_policy_enabled=tool_policy_enabled)
+            execution_id = uuid.uuid4().hex
+            verdict = decide(payload, tool_policy_enabled=tool_policy_enabled,
+                             restart_enabled=restart_path.RESTART_PATH_ENABLED)
             if not verdict.allowed:
                 return self._reply(403, _error(verdict.tool, "policy_denied", verdict.message, False),
-                                   call_id, verdict.decision, verdict.reason_code)
+                                   call_id, verdict.decision, verdict.reason_code, execution_id)
+
+            if verdict.reason_code == "restart_pending_preconditions":
+                # Restart never goes straight to the gateway: it runs the full Layer 3 path.
+                try:
+                    status, envelope, decision, reason = restart_path.authorize_restart(payload, restart_deps)
+                except Exception:  # noqa: BLE001 - a failure after the attempt starts is an unknown outcome
+                    logging.exception("policy: restart authorization failed after starting")
+                    status, envelope = 500, _error("restart_service", "internal_error",
+                                                   "policy failed during restart; outcome unknown", False)
+                    decision, reason = "allow", "restart_unknown"
+                if status == 200 and not is_success_envelope(envelope):
+                    status, envelope = 502, _error("restart_service", "internal_error",
+                                                   "gateway 200 response is not a valid result; outcome unknown", False)
+                return self._reply(status, envelope, call_id, decision, reason, execution_id)
 
             try:
                 status, envelope = forward_to_gateway(config, payload["tool"], payload["args"])
@@ -199,12 +283,21 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
                 # A 200 that is not a valid success (ok not true, or no result object) is not EXECUTED.
                 status, envelope = 502, _error(payload["tool"], "internal_error",
                                                "gateway 200 response is not a valid result; outcome unknown", False)
-            return self._reply(status, envelope, call_id, verdict.decision, verdict.reason_code)
+            if payload["tool"] == "run_diagnostic" and outcome_for(status, envelope) == "EXECUTED":
+                # Layer 3's own evidence record: a restart may later cite this execution_id (restart.py).
+                try:
+                    args = payload["args"]
+                    state.record_evidence(execution_id, payload["incident_id"], args["service"],
+                                          str(args.get("check", "")), _now())
+                except Exception:  # noqa: BLE001 - no evidence means a later restart is denied, which is safe
+                    logging.exception("policy: could not record diagnostic evidence")
+            return self._reply(status, envelope, call_id, verdict.decision, verdict.reason_code, execution_id)
 
     return Handler
 
 
 def create_server(config: dict, host: str | None = None, port: int | None = None) -> ThreadingHTTPServer:
+    config = {**config, "state": config.get("state") or PolicyState(config.get("state_path", DEFAULT_STATE_DB))}
     return ThreadingHTTPServer(
         (host if host is not None else config["host"], config["port"] if port is None else port),
         make_handler(config),
