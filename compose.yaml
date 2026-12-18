@@ -1,12 +1,22 @@
-# Challenge#5 — OpenShell + MCP/tool gateway stub only.
-# Layered defenses; OpenShell ≤ one sandbox layer.
-# Paths assume monorepo layout: starter next to ../lab/
-# No reference challenge implementation ships here.
+# Watchtower — Base OpenShell Layer 4 Gateway Runtime (WP7 Step 3C1).
+#
+# Combines cleanly with Owner B's backend stack and the Layer 4 overlay:
+#   docker compose -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml up -d --build
+#
+# Shared-lab compatibility notes:
+# - Preserves the official OpenShell Gateway host loopback endpoints (127.0.0.1:8080 and 127.0.0.1:8081).
+# - Uses the self-contained ./infra/openshell/gateway.toml (no ../lab sibling dependency).
+# - Retires the starter ../lab/mcp-gateway-stub Echo container: Watchtower runs its own
+#   authenticated watchtower-mcp-gateway (:8091) and watchtower-tool-backend (:8092) on an
+#   internal network, and leaves host port 8090 unallocated so shared-lab tooling never conflicts.
+
+name: watchtower
 
 services:
   openshell-init:
-    image: quay.io/ai-openshell/gateway:${OPENSHELL_TAG:-latest}
+    image: ${OPENSHELL_GATEWAY_IMAGE:-quay.io/ai-openshell/gateway@sha256:c171c95261db6e0d9e245057f21b70896ac9c435d2bc383415914ee72fab3a8c}
     user: "0"
+    network_mode: "none"
     restart: "no"
     command: ["generate-certs", "--output-dir", "/var/lib/openshell/tls"]
     environment:
@@ -15,9 +25,10 @@ services:
       - ${OPENSHELL_DATA:-/tmp/openshell-biu-lab}:/var/lib/openshell:z
 
   openshell-gateway:
-    image: quay.io/ai-openshell/gateway:${OPENSHELL_TAG:-latest}
+    image: ${OPENSHELL_GATEWAY_IMAGE:-quay.io/ai-openshell/gateway@sha256:c171c95261db6e0d9e245057f21b70896ac9c435d2bc383415914ee72fab3a8c}
     user: "0"
     security_opt: ["label=disable"]
+    restart: "no"
     depends_on:
       openshell-init:
         condition: service_completed_successfully
@@ -28,24 +39,10 @@ services:
     volumes:
       - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:z
       - ${OPENSHELL_DATA:-/tmp/openshell-biu-lab}:/var/lib/openshell:z
-      - ../lab/openshell/gateway.toml:/etc/openshell/gateway.toml:ro,z
+      - ./infra/openshell/gateway.toml:/etc/openshell/gateway.toml:ro,z
     environment:
       OPENSHELL_GATEWAY_CONFIG: /etc/openshell/gateway.toml
       OPENSHELL_DB_URL: "sqlite:/var/lib/openshell/gateway.db?mode=rwc"
       XDG_DATA_HOME: /var/lib/openshell
       HOME: /var/lib/openshell
       DOCKER_HOST: unix:///var/run/docker.sock
-
-  mcp-gateway:
-    image: ghcr.io/agentic-ai-security-biu-2026/mcp-gateway-stub:v1
-    build:
-      context: ../lab/mcp-gateway-stub
-    stop_signal: SIGKILL
-    stop_grace_period: 1s
-    ports:
-      - "127.0.0.1:${MCP_GATEWAY_PORT:-8090}:8090"
-    environment:
-      GATEWAY_TOKEN: ${GATEWAY_TOKEN:-lab-gateway-token}
-      TOOL_ALLOWLIST: ${TOOL_ALLOWLIST:-}
-      TF_API_KEY: ${TF_API_KEY:-}
-      TF_BASE_URL: ${TF_BASE_URL:-}

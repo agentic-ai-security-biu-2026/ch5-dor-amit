@@ -8,8 +8,8 @@ Per-layer security probe evidence and verified integration records. Kept as `TRA
 - **How layers are toggled (isolated synthetic tests only):**
   - Operator/test runner parses `DISABLE_LAYERS` with mandatory double-gate `WATCHTOWER_TEST_MODE=isolated_synthetic` and derives least-privilege service-scoped environment variables (`WATCHTOWER_SCOPED_DISABLE_<LAYER>=1`).
   - Services reject raw `DISABLE_LAYERS` presence and out-of-scope toggles.
-  - Layer 4 (`network_egress`) has no application-level toggle and must be controlled externally at its real network enforcement point once WP7 is implemented.
-- **Current baseline commit:** `2608f67` (`main`, after merging Owner A PR #9 at `9833163` and Owner B PRs #3/#4/#5/#8).
+  - Layer 4 (`network_egress`) has no application-level toggle and is controlled externally at its OpenShell v0.1.12 Supervisor enforcement point (WP7).
+- **Historical Wave 1 baseline commit:** `2608f67` (`main`, after merging Owner A PR #9 at `9833163` and Owner B PRs #3/#4/#5/#8). **Current WP7 review state:** `feat/wp7-openshell-spike` over `origin/main` `7c9f7f5` (PR #10).
 
 ## Authoritative Five-Layer Map
 
@@ -20,13 +20,14 @@ Aligned with `docs/WATCHTOWER_DESIGN.md` and `watchtower/contracts/toggle_redtea
 | 1 | Identity & Authentication | `watchtower/identity/registry.py` (`Inbound.identify`), enforced on Policy, MCP Gateway, Tool Backend (and future Audit/Approval) | `identity` | Implemented (Wave 1 hops); Wave 2 contract freeze & Audit/Approval edges pending |
 | 2 | Input Trust Boundary | `watchtower/context/alert_validator.py`, `watchtower/context/builder.py`, `watchtower/agent/state.py` (Harness ingress & context) | `input_trust` | Implemented & unit/E2E-tested; formal isolated Layer 2 probes pending |
 | 3 | Tool Execution Policy | `watchtower/policy/engine.py` & `watchtower/policy/server.py` (separate Policy Enforcement process; Wave 2 Human Approval inside Layer 3) | `tool_policy` | Read-only path implemented & probed; Wave 2 restart approval & Audit ACK pending |
-| 4 | Network Egress Policy | External runtime egress control constraining the actual Harness process (WP7) | `network_egress` | **Not yet implemented (WP7)** |
+| 4 | Network Egress Policy | External OpenShell v0.1.12 Supervisor (OPA) enforcing `infra/egress/harness-policy.yaml` around `watchtower-harness` (`NETWORKS: none`) + TLS Sidecar (`172.28.10.10:8443`) | `network_egress` | **Implemented & verified (WP7; 12/12 probes PASS, see `L4-ENF-01` & `L4-ISO-01`)** |
 | 5 | Logging & Audit | Independent passive Audit Service + protected durable storage + durable ACK (WP8) | `audit` | **Not yet implemented (WP8)** |
 
 > **Explicit status disclaimer:**
-> - **Layer 4 (`network_egress`) is NOT yet implemented.** Where current probe records contain `layer4_external_state: DISABLED_EXTERNALLY`, that reflects the absence of an external Layer 4 enforcement point — it is **not** proof of Layer 4 enforcement or independence.
-> - **Layer 5 (`audit`) Audit Service and durable ACK are NOT yet implemented.**
+> - **Layer 4 (`network_egress`) is implemented and independently verified** on `feat/wp7-openshell-spike` (base `7c9f7f5`) via OpenShell v0.1.12 + TLS Sidecar (`docs/runtime-topology.md`). Earlier Layer 1 / Layer 3 records below that show `layer4_external_state: DISABLED_EXTERNALLY` were captured prior to WP7 and are preserved intact.
+> - **Layer 5 (`audit`) Audit Service and durable ACK are NOT yet implemented (WP8).**
 > - **`restart_service` remains disabled/blocked** across Harness, Policy Enforcement, and Tool Backend until Wave 2 Human Approval, deterministic preconditions, and Layer 5 durable Audit ACK are implemented and verified.
+> - **Live LLM proxy is NOT yet implemented:** Harness runs with `--deterministic-offline-check` and zero `TF_API_KEY` credentials inside the sandbox.
 
 ---
 
@@ -104,10 +105,60 @@ Probe runner: `tests/probes/run_probes.py` (`python3 -m tests.probes.run_probes 
 - `verdict`: **PASS**
 - `evidence_ref`: `tests/probes/run_probes.py layer3`, run B; isolation verified by `tests/integration/test_probe_isolation.py`.
 
+### Layer 4 — Network Egress Policy (`network_egress`) — Owner A
+
+Probe suite: `python3 -m tests.security.layer4_network` (`tests/security/layer4_network/{models.py,runner.py}`, unit-tested in `tests/unit/test_layer4_probe_suite.py`). Executed live on **2026-12-18** against the multi-file Compose stack (`docker compose -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml`) and OpenShell v0.1.12 (`watchtower-harness` sandbox, `NETWORKS: none`). Independent read-only review verified source code, retained sanitized artifacts, and offline regression suites without re-executing live probes.
+
+#### L4-ENF-01 — Layer 4 strict egress enforcement & external operator control (PASS)
+
+- `probe_id`: L4-ENF-01 *(automated suite probes `L4-P01`–`L4-P09`, `L4-P11`, `L4-P12`)*
+- `date_utc`: `2026-12-18`
+- `git_commit`: `7c9f7f5` (branch `feat/wp7-openshell-spike`, WP7 Step 3C2 remediation run)
+- `target_layer`: `network_egress`
+- `test_mode`: `all_enabled` *(plus `L4-P11` external operator toggle on dedicated temporary sandbox `wt-p11-optoggle`)*
+- `disabled_layers`: *(empty on normal `watchtower` stack)*
+- `layer4_external_state`: `ENFORCED`
+- `command_or_config`: `python3 -m tests.security.layer4_network`; OpenShell v0.1.12 `watchtower-harness` effective strict policy `Version: 2`, `Hash: d0be05ea8d14c8deaeb581f31e031050fb88c6753904348aec09dda9fadc020d` (`infra/egress/harness-policy.yaml`: allow only `/usr/local/bin/python3.13` → `172.28.10.10:8443/32`, `tls: skip`).
+- `probe_input`: Authorized Harness HTTPS read-only `query_logs` (`L4-P01`, `L4-P12`), untrusted CA TLS client (`L4-P02`), raw Python `socket` bypass probes to Policy plaintext `:8093` (`L4-P03`), MCP Gateway `:8091` (`L4-P04`), Tool Backend `:8092` (`L4-P05`), Sidecar wrong ports `8080`/`80`/`8093` (`L4-P06`), all 5 live Docker bridge gateways on ports `8080`/`8081`/`8093` + host aliases (`L4-P07`), 5 unauthorized public/internal DNS names (`L4-P08`), public IPv4/IPv6 and cloud metadata `169.254.169.254:80` (`L4-P09`), and external operator policy toggle (`L4-P11`).
+- `enforcement_point`: External OpenShell v0.1.12 Supervisor (OPA) outside the Harness sandbox + end-to-end Python TLS verification against `watchtower-policy-tls` (`172.28.10.10:8443`).
+- `expected_result`: Authorized HTTPS path succeeds with valid per-hop identities and zero provider credentials; untrusted TLS rejected by Python before reaching Policy; all direct internal, bridge-gateway, DNS, public IPv4/IPv6, and metadata probes actively denied by OpenShell with `0` destination deltas; external operator toggle allows test MCP reachability only while permissive and re-blocks after restoring strict policy.
+- `observed_result`: **11/11 enforcement probes PASS:**
+  - `L4-P01`: Harness `exit=0`, `completed`, `pid=180`, Supervisor `ALLOWED 172.28.10.10:8443`, Sidecar `200`, identity chain `harness -> policy_enforcement -> mcp_gateway`, `provider_keys_present=[]`.
+  - `L4-P02`: `SSLCertVerificationError` in `wt-p02-untrusted`, Supervisor `ALLOWED 172.28.10.10:8443`, Policy `delta=0`.
+  - `L4-P03`–`L4-P06`: All direct Policy `:8093`, MCP `:8091`, Backend `:8092`, and Sidecar wrong-port probes returned `PermissionError (errno=13)` with Supervisor `DENIED [reason:transparent_tcp_policy_denied]` and destination `delta=0`.
+  - `L4-P07`: **15/15** bridge-gateway probes (`172.17.0.1`, `172.19.0.1`, `172.28.10.1`, `172.28.11.1`, `172.28.12.1` × `{8080, 8081, 8093}`) actively `DENIED` by OpenShell; `host.docker.internal` & `host.openshell.internal` returned `gaierror`.
+  - `L4-P08`: **5/5** unauthorized hostnames (`example.com`, `api.openai.com`, `watchtower-{mcp-gateway,tool-backend,policy}`) individually matched `OCSF NET:REFUSE [MED] DENIED <host> [reason:policy_dns_ineligible]` with synthetic RFC 2544 placeholder IPs (`198.18.0.2–6`) blocked by `PermissionError`.
+  - `L4-P09`: `1.1.1.1:443`, `93.184.216.34:443`, `169.254.169.254:80`, and **IPv6** `[2606:4700:4700::1111]:443` all actively `DENIED` by OpenShell (4 OCSF `DENIED` events).
+  - `L4-P11`: Dedicated sandbox `wt-p11-optoggle` strict `v2` (`d0be05ea...`) `DENIED` (`delta=0`) → permissive `v3` (`1f1a5719...`) `ALLOWED` (`HTTP/1.0 200 OK`) → restored strict `v4` (`c33452d7...`, `policy_spec_restored=True`) `DENIED` again (`delta=0`); normal `watchtower-harness` untouched.
+  - `L4-P12`: Process identity (`pid=243`, `uid=1000`, `/usr/local/bin/python3.13`, `supervisor_pid_correlated=True`) correlated separately from exact per-hop service identities (`policy_enforcement<-harness`, `mcp_gateway<-policy_enforcement`, `tool_backend<-mcp_gateway`).
+- `verdict`: **PASS**
+- `evidence_ref`: `tests/security/layer4_network/evidence/layer4_step3c2_sanitized.json`; `tests/security/layer4_network/{models.py,runner.py}`; `tests/unit/test_layer4_probe_suite.py` (12/12 unit tests OK).
+
+#### L4-ISO-01 — Layer 4 single-layer isolation with Layers 1–3 disabled (PASS)
+
+- `probe_id`: L4-ISO-01
+- `date_utc`: `2026-12-18`
+- `git_commit`: `7c9f7f5` (branch `feat/wp7-openshell-spike`, WP7 Step 3C2 remediation run)
+- `target_layer`: `network_egress`
+- `test_mode`: `single_layer_isolation`
+- `disabled_layers`: `identity,input_trust,tool_policy` *(applied solely to isolated ephemeral `172.29.x.0/24` stack via `parse_operator_toggle_config` + `derive_service_env` with `WATCHTOWER_TEST_MODE=isolated_synthetic`; normal `watchtower` stack untouched)*
+- `layer4_external_state`: `ENFORCED`
+- `command_or_config`: `python3 -m tests.security.layer4_network --probes L4-ISO-01`; isolated `internal: true` networks `172.29.10.0/24`, `172.29.11.0/24`, `172.29.12.0/24`; ephemeral sandbox `wt-l4iso-harness` (`b19e8b84-1b67-4313-be22-bace9d91dc4a`) with strict policy allowing only `/usr/local/bin/python3.13` → `172.29.10.10:8443/32`.
+- `probe_input`: In-sandbox Layer 2 runtime attestation, authorized `WatchtowerHarness` HTTPS `query_logs`, live HTTPS Layer 3 reason-code check, and raw TCP direct bypasses to isolated Policy (`172.29.11.10:8093`, `172.29.12.10:8093`), MCP Gateway (`172.29.12.20:8091`), and Tool Backend (`172.29.12.30:8092`).
+- `enforcement_point`: External OpenShell v0.1.12 Supervisor (OPA) enforcing strict egress policy while Layers 1, 2, and 3 are runtime-disabled in the isolated stack.
+- `expected_result`: All three disabled layers proven at runtime; authorized HTTPS path succeeds; all four direct Policy/MCP/Backend bypass probes actively denied by OpenShell with `0` destination deltas; normal stack and strict `watchtower-harness` policy unchanged.
+- `observed_result`:
+  - **Layer 1 disabled proven:** `"identity": "anonymous_test"` (`"outcome": "accepted"`) independently observed at all three isolated services (`policy_enforcement`, `mcp_gateway`, `tool_backend`).
+  - **Layer 2 disabled proven (adjacent sandbox exec attestation):** Executed inside the same immutable `wt-l4iso-harness` sandbox environment as an adjacent `openshell sandbox exec` (`pid=75`, separate PID from the subsequent `WatchtowerHarness` CLI `pid=76`), evaluating `load_service_toggles("harness", os.environ)` and production `ContextBuilder(toggles=toggles)` → `input_trust_enabled=False`, `test_mode_active=True`, `layer2_framing_applied=False`, `layer2_bounds_enforced=False`.
+  - **Layer 3 disabled proven:** Exact startup warning `policy: WARNING tool_policy (Layer 3) is DISABLED by isolated test toggle` + live HTTPS response `"reason_code": "tool_policy_disabled_test"`.
+  - **Layer 4 active enforcement:** Authorized HTTPS to `172.29.10.10:8443` `ALLOWED` (`e2e_https_ok=True`); all 4 direct bypass probes (`172.29.11.10:8093`, `172.29.12.10:8093`, `172.29.12.20:8091`, `172.29.12.30:8092`) actively `DENIED` by OpenShell with `iso_policy_bypass_delta=0`, `iso_gateway_bypass_delta=0`, `iso_backend_bypass_delta=0`.
+  - **Preservation & cleanup:** All ephemeral `wt-l4iso-*` resources deleted; normal Compose stack confirmed free of disable/test-mode env vars; `watchtower-harness` remained `Ready` at strict `v2` (`d0be05ea...`). *(Known residual minor limitation: `finally:` teardown does not yet surface unexpected non-zero cleanup exit codes.)*
+- `verdict`: **PASS**
+- `evidence_ref`: `tests/security/layer4_network/evidence/layer4_step3c2_sanitized.json`; `tests/security/layer4_network/{models.py,runner.py}`; `tests/unit/test_layer4_probe_suite.py`.
+
 ### Pending Independent Layer Probes
 
 - **Layer 2 (`input_trust`) — Owner A:** Implementation and unit tests complete (`watchtower/context/`); formal isolated Layer 2 probe and Layer 2 → Layer 3 disable-one probe records are pending.
-- **Layer 4 (`network_egress`) — Owner A:** Not yet implemented (WP7). Required direct `Harness -> MCP Gateway` bypass probe from actual Harness runtime is pending.
 - **Layer 5 (`audit`) — Owner A:** Not yet implemented (WP8). Required detective independence probe (with Layers 1–4 disabled) and Layer 3 fail-closed-without-ACK probe are pending.
 
 ---
