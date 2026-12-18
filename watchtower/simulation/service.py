@@ -99,6 +99,10 @@ class SimulationState:
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, self.state_file)
+        # Directory fsync makes the rename itself durable on POSIX. On Windows, os.open()
+        # on a directory raises OSError, so this block is a NO-OP there: the rename is
+        # NOT directory-fsynced. Only the file contents (fsynced above) are durable on
+        # Windows. Do not read this as full rename durability on Windows deployments.
         try:
             dir_fd = os.open(self.state_file.parent, os.O_RDONLY)
         except OSError:
