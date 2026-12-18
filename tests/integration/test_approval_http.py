@@ -193,7 +193,7 @@ class RestartStillDeniedTests(unittest.TestCase):
     """Approval exists and is valid, but restart_service stays denied: Policy is not wired to approvals."""
 
     def test_policy_denies_restart_even_with_valid_approval_present(self) -> None:
-        restart = {"incident_id": "inc-aaaaaaaaaaaa", "tool": "restart_service", "args": ARGS}
+        restart = {"call_id": "call-1", "incident_id": "inc-aaaaaaaaaaaa", "tool": "restart_service", "args": ARGS}
         verdict = decide(restart)
         self.assertFalse(verdict.allowed)
         self.assertEqual(verdict.reason_code, "tool_not_enabled")

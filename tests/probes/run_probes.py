@@ -111,6 +111,7 @@ def stack(policy_env: dict, gateway_identity: bool = True, backend_identity: boo
         "HARNESS": secrets.token_hex(32),
         "POLICY": secrets.token_hex(32),
         "MCP": secrets.token_hex(32),
+        "TOOL_BACKEND": secrets.token_hex(32),  # tool_backend's own outbound identity (Layer 5 edges)
     }
     ports = {"backend": free_port(), "gateway": free_port(), "policy": free_port()}
     tmp = Path(tempfile.mkdtemp(prefix="wt-probe-"))
@@ -122,6 +123,7 @@ def stack(policy_env: dict, gateway_identity: bool = True, backend_identity: boo
     try:
         backend_env = {**base_env(), "TOOL_BACKEND_PORT": str(ports["backend"]),
                        "SIMULATION_STATE_FILE": str(state_file)}
+        backend_env["WATCHTOWER_TOKEN_TOOL_BACKEND"] = tokens["TOOL_BACKEND"]  # required even when Layer 1 is off
         if backend_identity:
             backend_env["WATCHTOWER_TOKEN_MCP_GATEWAY"] = tokens["MCP"]
         gateway_env = {**base_env(), "MCP_GATEWAY_PORT": str(ports["gateway"]),
