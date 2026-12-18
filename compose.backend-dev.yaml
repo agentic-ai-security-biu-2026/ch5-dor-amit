@@ -36,6 +36,7 @@ services:
     command: ["python", "-m", "watchtower.tools"]
     environment:
       WATCHTOWER_TOKEN_MCP_GATEWAY: ${WATCHTOWER_TOKEN_MCP_GATEWAY:?set WATCHTOWER_TOKEN_MCP_GATEWAY in .env}
+      WATCHTOWER_TOKEN_TOOL_BACKEND: ${WATCHTOWER_TOKEN_TOOL_BACKEND:?set WATCHTOWER_TOKEN_TOOL_BACKEND in .env}
       TOOL_BACKEND_HOST: 0.0.0.0
       TOOL_BACKEND_PORT: "8092"
     volumes:

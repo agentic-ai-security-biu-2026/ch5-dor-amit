@@ -20,6 +20,7 @@ from watchtower.tools.server import create_server as create_backend, load_config
 
 POLICY_TOKEN = secrets.token_hex(32)  # identity policy_enforcement -> calls the gateway
 MCP_TOKEN = secrets.token_hex(32)     # identity mcp_gateway -> calls the backend
+BACKEND_TOKEN = secrets.token_hex(32)  # identity tool_backend -> outbound (Audit), Phase 1
 RESTART_ARGS = {"service": "payment-worker", "reason": "outage", "incident_id": "inc-1",
                 "evidence_ref": "diag-1"}
 IDENTITY_LOGGER = "watchtower.identity.requests"
@@ -58,7 +59,7 @@ class GatewayBackendTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls._tmp = tempfile.TemporaryDirectory()
         cls.state = SimulationState(Path(cls._tmp.name) / "state.json")
-        backend_env = {"WATCHTOWER_TOKEN_MCP_GATEWAY": MCP_TOKEN}
+        backend_env = {"WATCHTOWER_TOKEN_MCP_GATEWAY": MCP_TOKEN, "WATCHTOWER_TOKEN_TOOL_BACKEND": BACKEND_TOKEN}
         cls.backend = create_backend(load_backend(backend_env), cls.state, "127.0.0.1", 0)
         cls.backend_url = f"http://127.0.0.1:{cls.backend.server_address[1]}"
         serve(cls.backend)
@@ -181,7 +182,8 @@ class GatewayBackendTests(unittest.TestCase):
 
     # --- identity-disabled test mode (Rev 6) ------------------------------------
     def test_identity_disabled_accepts_anonymous_traffic_and_logs_it(self) -> None:
-        env = {"WATCHTOWER_SCOPED_DISABLE_IDENTITY": "1", "WATCHTOWER_TEST_MODE": "isolated_synthetic"}
+        env = {"WATCHTOWER_SCOPED_DISABLE_IDENTITY": "1", "WATCHTOWER_TEST_MODE": "isolated_synthetic",
+               "WATCHTOWER_TOKEN_TOOL_BACKEND": BACKEND_TOKEN}
         backend = create_backend(load_backend(env), self.state, "127.0.0.1", 0)
         serve(backend)
         try:

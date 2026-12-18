@@ -15,14 +15,16 @@ Layer 1 answers **who is calling** at a protected service boundary. It does not 
 | `harness` | service | `WATCHTOWER_TOKEN_HARNESS` | `policy_enforcement` | Token defined; Harness not yet built |
 | `policy_enforcement` | service | `WATCHTOWER_TOKEN_POLICY_ENFORCEMENT` | `mcp_gateway` | Implemented |
 | `mcp_gateway` | service | `WATCHTOWER_TOKEN_MCP_GATEWAY` | `tool_backend` | Implemented |
-| `tool_backend` | service | none (no outbound call) | — | Implemented (receiver only) |
+| `tool_backend` | service | `WATCHTOWER_TOKEN_TOOL_BACKEND` | `audit_service` (outbound, Phase 1) | Inbound from `mcp_gateway`; own outbound token for Audit events |
 | `oncall_engineer` | simulated human (lab only) | `WATCHTOWER_TOKEN_ONCALL_ENGINEER` | `approval_interface` | Token defined; Approval service is Wave 2 / later WP |
 | `approval_interface` | service | `WATCHTOWER_TOKEN_APPROVAL_INTERFACE` | `audit_service` | Implemented; standalone, not yet called by Policy. Audit ACK client, interim (see approval_contract.md §9) |
 | `monitoring_system` | local component | none | — | Not a network caller in the MVP (Rev 6: local direct invocation, not a Layer 1 boundary) |
 | `scenario_controller` | local CLI | none | — | Not a network caller |
 | `audit_service` | service (Owner A) | owned by Owner A | writer endpoints | Owner A integrates the shared identity logic inside `watchtower/audit/` (agreed option a) |
 
-**Allowed call edges:** `harness → policy_enforcement`, `policy_enforcement → mcp_gateway`, `policy_enforcement → approval_interface`, `approval_interface → audit_service`, `mcp_gateway → tool_backend`, `oncall_engineer → approval_interface`. Any other caller is rejected at the receiver.
+**Allowed call edges:** `harness → policy_enforcement`, `policy_enforcement → mcp_gateway`, `policy_enforcement → approval_interface`, `policy_enforcement → audit_service`, `mcp_gateway → tool_backend`, `mcp_gateway → audit_service`, `tool_backend → audit_service`, `approval_interface → audit_service`, `oncall_engineer → approval_interface`. Any other caller is rejected at the receiver.
+
+`harness → audit_service` is **not** an edge yet (audit contract §3.2 lists harness events; open item for Owner A/B). `anonymous_test` is never a configured identity (no token, no edge); it exists only as the identity-disabled test result at a receiver.
 
 ## Token format and convention
 
@@ -52,7 +54,7 @@ Per-receiver lookup tables (WP6):
 | `mcp_gateway` | `policy_enforcement` |
 | `tool_backend` | `mcp_gateway` |
 | `approval_interface` | `oncall_engineer` (`POST /approvals`), `policy_enforcement` (`/check`, `/consume`) |
-| `audit_service` | `approval_interface` (**requested, Owner A to add to the Audit receiver table**) |
+| `audit_service` | `approval_interface`, `policy_enforcement`, `mcp_gateway`, `tool_backend` (edges added in Phase 1; Owner A enforces the per-caller event-type allowlist, audit contract §3.3) |
 
 ## Identity-disabled test mode (Rev 6)
 
