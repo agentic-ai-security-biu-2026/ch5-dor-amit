@@ -100,6 +100,14 @@ def main() -> int:
     except ConfigError as err:
         print(f"tool-backend: {err}", file=sys.stderr)
         return 2
+    # Phase 5: intents left open by a crash become 'unknown'. Restart is still refused by TOOLS.
+    from datetime import datetime, timezone
+
+    from .ledger import DEFAULT_LEDGER, RestartLedger
+    ledger_path = os.environ.get("TOOL_BACKEND_LEDGER", str(DEFAULT_LEDGER))
+    marked = RestartLedger(ledger_path).recover(datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    if marked:
+        print(f"tool-backend: marked {marked} unfinished restart intent(s) as unknown", file=sys.stderr)
     host = os.environ.get("TOOL_BACKEND_HOST", "127.0.0.1")
     port = int(os.environ.get("TOOL_BACKEND_PORT", "8092"))
     state_file = os.environ.get("SIMULATION_STATE_FILE", "").strip()
