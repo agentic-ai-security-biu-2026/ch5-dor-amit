@@ -101,7 +101,11 @@ Policy's `restart_service` request stays in the existing shape from `policy_cont
 - **Audit client:** `watchtower/approval/audit_client.py` POSTs canonical bytes to `{APPROVAL_AUDIT_URL}/audit/events` with the `approval_interface` token. It verifies the Durable ACK fields of audit contract section 4.1 (`ok`, `durable_ack`, `status`, `ack_id`, `event_id`, `payload_sha256`, `persisted_at_utc`, and 200 only as an idempotent replay). It requires HTTPS (plain http only on loopback in an isolated test run), uses `APPROVAL_AUDIT_CA_FILE` when set, and never follows redirects. Only a verified receipt counts as an ACK. A bare `True` does not.
 - **Not yet verified against the real Audit Service**, which does not exist yet (Owner A). Tests use a loopback stub and a test-only fake.
 - **Test-only fake:** `tests/support/fake_audit.py` (`FakeAuditVerifier`) is gated on `WATCHTOWER_TEST_MODE=isolated_synthetic`, lives outside `watchtower/`, and is never selected by configuration.
-- **Still open (Phase 3):** the consume ordering (ACK currently runs before the state commit) and the `audit_outbox` table. Until Phase 3, a crash after a successful ACK and before commit can leave Audit recording `consumed` for an approval that is still `approved`.
+- **Commit before ACK (Phase 3).** Create writes the row as `pending_audit` with its `approval_decision_recorded` outbox row in one transaction. Consume writes `consumed` with its `approval_consumed` (or `approval_consume_attempted`) outbox row in one transaction. The HTTP call to Audit runs after the commit with no lock held. Only a verified ACK marks the outbox row delivered. Create promotes `pending_audit` to `approved` or `denied` at that point. A `pending_audit` approval is not consumable (`approval_audit_pending`).
+- **Consume without ACK.** Returns 503 `audit_ack_missing`, so Policy must not forward. The approval stays `consumed` (approval contract section 6 and audit contract section 8.4 row 4). Replay delivers the committed event later with the same `event_id`.
+- **Replay.** `ApprovalService.replay()` runs at server startup and delivers every undelivered outbox row. Periodic replay while the server runs is not yet scheduled (open item).
+- **Consume response** on success includes `ack` (`ack_id`, `event_id`, `payload_sha256`, `persisted_at_utc`). Policy needs this to verify ACK #2. Policy-side verification is Phase 4.
+- **Migration:** a database created before Phase 3 is rebuilt once on startup, keeping all rows.
 
 ## 10. Still disabled
 

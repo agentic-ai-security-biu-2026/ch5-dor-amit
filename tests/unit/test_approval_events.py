@@ -205,11 +205,13 @@ class ServiceAuditTests(unittest.TestCase):
             "incident_id": INC, "service": "payment-worker", "action": "restart_service",
             "args": ARGS, "decision": "approved"})
         self.assertEqual((status, body["reason_code"]), (503, "audit_ack_missing"))
+        # Commit-first: the decision row exists but is pending_audit, so it is not usable.
         con = self.store._connect()
         try:
-            self.assertEqual(con.execute("SELECT COUNT(*) FROM approvals").fetchone()[0], 0)  # rolled back
+            state = con.execute("SELECT state FROM approvals").fetchone()[0]
         finally:
             con.close()
+        self.assertEqual(state, "pending_audit")
 
     def test_verifier_raising_is_a_missing_ack(self) -> None:
         class Raises:

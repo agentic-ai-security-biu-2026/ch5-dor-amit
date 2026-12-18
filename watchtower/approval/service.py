@@ -13,9 +13,11 @@ missing, unverifiable, or raises, the change is rolled back and the request is r
 The default verifier, NoAuditService, always reports "no ACK". The real verifier is
 audit_client.AuditClient, configured by APPROVAL_AUDIT_URL. Tests inject a verifier.
 
-Phase 2 event handling: every audit event is built by events.build_event (contract 2.2 envelope) and
-uses a catalog event type (contract 3.2). A failed consume attempt is audited as
-approval_consume_attempted. An Audit failure there does not change the deny.
+Phase 3 ordering (audit contract 8.2-8.4): every state change is committed together with its audit
+outbox row, in one short transaction. The HTTP call to Audit happens after the commit, with no lock
+held. A row is marked delivered only after a verified Durable ACK. Undelivered rows are replayed with
+the same event_id (replay() runs at startup). A failed consume attempt is audited as
+approval_consume_attempted and never changes the deny.
 """
 from __future__ import annotations
 
@@ -54,10 +56,6 @@ DENY_STATUS = 403
 
 class ValidationError(ValueError):
     pass
-
-
-class AuditUnavailable(Exception):
-    """Raised inside a write transaction so the transaction rolls back."""
 
 
 class AuditAckVerifier(Protocol):
@@ -153,6 +151,8 @@ def _evaluate(row: dict | None, request: dict, now: str) -> str | None:
     """Return the first failing check's reason code, or None if the approval is usable."""
     if row is None:
         return "approval_missing"
+    if row["state"] == "pending_audit":
+        return "approval_audit_pending"
     if row["decision"] == "denied" or row["state"] == "denied":
         return "approval_denied"
     if row["state"] == "consumed":
@@ -177,6 +177,15 @@ def _deny(reason: str, message: str, status: int | None = None) -> tuple[int, di
                     "error": {"code": reason, "message": message, "retryable": retryable}}
 
 
+def _canonical_text(event: dict) -> str:
+    return json.dumps(event, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def _receipt_json(receipt: AckReceipt) -> dict:
+    return {"ack_id": receipt.ack_id, "event_id": receipt.event_id,
+            "payload_sha256": receipt.payload_sha256, "persisted_at_utc": receipt.persisted_at_utc}
+
+
 class ApprovalService:
     def __init__(self, store: ApprovalStore, audit: AuditAckVerifier | None = None,
                  clock: Callable[[], datetime] = utc_now) -> None:
@@ -184,12 +193,54 @@ class ApprovalService:
         self.audit = audit or NoAuditService()
         self.clock = clock
 
-    def _acked(self, event: dict) -> bool:
-        """True only for a verified AckReceipt. Anything else (None, False, raise) is a missing ACK."""
+    # --- outbox delivery ---------------------------------------------------------
+
+    def _acked(self, event: dict) -> AckReceipt | None:
+        """The verified receipt, or None. Only an AckReceipt counts (a bare True does not)."""
         try:
-            return isinstance(self.audit.ack(event), AckReceipt)
+            receipt = self.audit.ack(event)
         except Exception:  # noqa: BLE001 - any verifier failure is a missing ACK
-            return False
+            return None
+        return receipt if isinstance(receipt, AckReceipt) else None
+
+    def _outbox(self, con, event: dict, approval_id: str, now: str) -> None:
+        con.execute(
+            "INSERT INTO audit_outbox (event_id, approval_id, event_type, payload_json, payload_sha256, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (event["event_id"], approval_id, event["event_type"], _canonical_text(event),
+             hashlib.sha256(_canonical_text(event).encode("utf-8")).hexdigest(), now))
+
+    def _deliver(self, event_id: str) -> AckReceipt | None:
+        """Send one outbox row to Audit (no lock held) and record a verified ACK. Replays are safe."""
+        row = self.store.outbox_row(event_id)
+        if row is None:
+            return None
+        if row["delivered"]:
+            return AckReceipt(ack_id=row["ack_id"], event_id=event_id,
+                              payload_sha256=row["payload_sha256"], persisted_at_utc=row["persisted_at_utc"])
+        event = json.loads(row["payload_json"])  # the exact canonical event that was committed
+        receipt = self._acked(event)
+        if receipt is None:
+            return None
+        with self.store.write() as con:
+            con.execute("UPDATE audit_outbox SET delivered = 1, ack_id = ?, persisted_at_utc = ? "
+                        "WHERE event_id = ? AND delivered = 0",
+                        (receipt.ack_id, receipt.persisted_at_utc, event_id))
+            if row["event_type"] == "approval_decision_recorded":
+                # pending_audit -> approved or denied, only now that Audit has the decision.
+                con.execute("UPDATE approvals SET state = decision WHERE approval_id = ? AND state = 'pending_audit'",
+                            (row["approval_id"],))
+        return receipt
+
+    def replay(self) -> int:
+        """Retry every undelivered outbox row with its original event_id. Returns the number delivered."""
+        delivered = 0
+        for row in self.store.undelivered():
+            if self._deliver(row["event_id"]) is not None:
+                delivered += 1
+        return delivered
+
+    # --- create ----------------------------------------------------------------------
 
     def create(self, approver: str, body: object) -> tuple[int, dict]:
         """Record a human decision. The approver comes from the authenticated identity, never from the body."""
@@ -207,7 +258,7 @@ class ApprovalService:
             "action": data["action"],
             "action_binding": binding_for(data["args"]),
             "decision": data["decision"],
-            "state": data["decision"],
+            "state": "pending_audit",  # not usable until Audit has the decision (audit contract 8.2)
             "decided_at": iso(decided),
             "expires_at": iso(decided + LIFETIME),
             "consumed_at": None,
@@ -222,16 +273,21 @@ class ApprovalService:
                 metadata={"action_binding": record["action_binding"]})
         except EventError as err:
             return _deny("invalid_request", f"audit event rejected locally: {err}")
-        try:
-            with self.store.write() as con:
-                cols = ", ".join(record)
-                marks = ", ".join("?" for _ in record)
-                con.execute(f"INSERT INTO approvals ({cols}) VALUES ({marks})", tuple(record.values()))
-                if not self._acked(event):
-                    raise AuditUnavailable()  # rolls back the INSERT
-        except AuditUnavailable:
-            return _deny("audit_ack_missing", "no durable Audit ACK; decision not recorded")
-        return 201, {"ok": True, "approval": record}
+        with self.store.write() as con:  # commit first; no HTTP inside the transaction
+            cols = ", ".join(record)
+            marks = ", ".join("?" for _ in record)
+            con.execute(f"INSERT INTO approvals ({cols}) VALUES ({marks})", tuple(record.values()))
+            self._outbox(con, event, record["approval_id"], iso(decided))
+        if self._deliver(event["event_id"]) is None:
+            return 503, {"ok": False, "decision": "deny", "reason_code": "audit_ack_missing",
+                         "approval_id": record["approval_id"], "state": "pending_audit",
+                         "error": {"code": "audit_ack_missing",
+                                   "message": "decision committed as pending_audit; not usable until Audit ACKs it",
+                                   "retryable": True}}
+        stored = self.store.read(record["approval_id"])
+        return 201, {"ok": True, "approval": stored}
+
+    # --- check (read-only) -------------------------------------------------------------
 
     def check(self, approval_id: str, body: object) -> tuple[int, dict]:
         """Read-only. Never changes state. Policy may call it to ask 'is this usable?'."""
@@ -245,6 +301,8 @@ class ApprovalService:
         return 200, {"ok": True, "valid": reason is None, "reason_code": reason or "allowed_approval",
                      "approval_id": approval_id}
 
+    # --- consume ---------------------------------------------------------------------
+
     def _attempt_event(self, approval_id: str, request: dict, reason: str, now: str) -> dict | None:
         try:
             return build_event(
@@ -257,46 +315,49 @@ class ApprovalService:
             return None
 
     def consume(self, approval_id: str, body: object) -> tuple[int, dict]:
-        """Atomically approved -> consumed. Only after the Audit ACK. Fails closed on any problem."""
+        """Atomically approved -> consumed, committed with its outbox row. The Audit ACK is sent after the
+        commit. Only a verified ACK returns 200, and Policy may forward only after that 200."""
         try:
             validate_approval_id(approval_id)
             request = validate_request(body)
         except ValidationError as err:
             return _deny("invalid_request", str(err))
         now = iso(self.clock())
-        try:
-            with self.store.write() as con:
-                row = con.execute("SELECT * FROM approvals WHERE approval_id = ?", (approval_id,)).fetchone()
-                row = dict(row) if row is not None else None
-                reason = _evaluate(row, request, now)
-                if reason is not None:
-                    # Failed attempt: audited best-effort. The deny stands whether or not Audit records it.
-                    attempt = self._attempt_event(approval_id, request, reason, now)
-                    recorded = attempt is not None and self._acked(attempt)
-                    status = 404 if reason == "approval_missing" else DENY_STATUS
-                    code, out = _deny(reason, f"approval not usable: {reason}", status)
-                    out["attempt_audit_recorded"] = recorded
-                    return code, out  # no state write: nothing to roll back
-                try:
-                    event = build_event(
-                        event_type="approval_consumed", severity="high",
-                        incident_id=request["incident_id"], actor="policy_enforcement",
-                        actor_provenance="delegated_caller", action=ACTION, decision="consumed",
-                        reason_code="approval_consumed", correlation_id=approval_id,
-                        occurred_at_utc=now,
-                        metadata={"action_binding": row["action_binding"], "call_id": request["call_id"]})
-                except EventError as err:
-                    return _deny("invalid_request", f"audit event rejected locally: {err}")
-                if not self._acked(event):
-                    raise AuditUnavailable()
+        with self.store.write() as con:
+            row = con.execute("SELECT * FROM approvals WHERE approval_id = ?", (approval_id,)).fetchone()
+            row = dict(row) if row is not None else None
+            reason = _evaluate(row, request, now)
+            if reason is None:
+                event = build_event(
+                    event_type="approval_consumed", severity="high",
+                    incident_id=request["incident_id"], actor="policy_enforcement",
+                    actor_provenance="delegated_caller", action=ACTION, decision="consumed",
+                    reason_code="approval_consumed", correlation_id=approval_id, occurred_at_utc=now,
+                    metadata={"action_binding": row["action_binding"], "call_id": request["call_id"]})
                 cur = con.execute(
                     "UPDATE approvals SET state = 'consumed', consumed_at = ? "
                     "WHERE approval_id = ? AND state = 'approved' AND expires_at > ?",
                     (now, approval_id, now))
-                if cur.rowcount != 1:
-                    return _deny("approval_already_consumed", "approval was consumed concurrently")
-                row["state"] = "consumed"
-                row["consumed_at"] = now
-        except AuditUnavailable:
-            return _deny("audit_ack_missing", "no durable Audit ACK; approval not consumed")
-        return 200, {"ok": True, "decision": "allow", "approval": row}
+                if cur.rowcount != 1:  # cannot happen under BEGIN IMMEDIATE; kept as a guard
+                    reason = "approval_already_consumed"
+                else:
+                    self._outbox(con, event, approval_id, now)
+                    row["state"], row["consumed_at"] = "consumed", now
+            if reason is not None:
+                attempt = self._attempt_event(approval_id, request, reason, now)
+                if attempt is not None:
+                    self._outbox(con, attempt, approval_id, now)
+        # Lock released. Deliver the committed row, or the attempt row, to Audit.
+        if reason is None:
+            receipt = self._deliver(event["event_id"])
+            if receipt is None:
+                return _deny("audit_ack_missing",
+                             "approval consumed locally but no Audit ACK yet; the outbox will retry; "
+                             "Policy must not call the backend", 503)
+            return 200, {"ok": True, "decision": "allow", "approval": row,
+                         "ack": _receipt_json(receipt)}
+        recorded = attempt is not None and self._deliver(attempt["event_id"]) is not None
+        status = 404 if reason == "approval_missing" else DENY_STATUS
+        code, out = _deny(reason, f"approval not usable: {reason}", status)
+        out["attempt_audit_recorded"] = recorded
+        return code, out

@@ -65,8 +65,8 @@ class ApprovalLogicTests(unittest.TestCase):
         self.assertEqual(status, 201, body)
         return body["approval"]["approval_id"]
 
-    def request(self, args: dict = ARGS, incident: str = "inc-111111111111") -> dict:
-        return {"call_id": "call-1", "incident_id": incident, "service": "payment-worker", "action": "restart_service", "args": args}
+    def request(self, args: dict = ARGS, incident: str = "inc-111111111111", call_id: str = "call-1") -> dict:
+        return {"call_id": call_id, "incident_id": incident, "service": "payment-worker", "action": "restart_service", "args": args}
 
     # --- creation -------------------------------------------------------------
     def test_approval_record_fields_binding_and_expiry(self) -> None:
@@ -173,20 +173,31 @@ class ApprovalLogicTests(unittest.TestCase):
         self.assertEqual(self.store_state(apr), "approved")
 
     # --- audit ACK fails closed ----------------------------------------------------------
-    def test_missing_audit_ack_fails_closed(self) -> None:
+    def test_missing_audit_ack_fails_closed_but_consume_is_committed(self) -> None:
+        # Phase 3 ordering: the consume commits first, then the ACK is sent. A missing ACK returns 503,
+        # so Policy never calls the backend. The approval stays consumed and the outbox row is retried.
         apr = self.decide()  # create is acked
         self.svc.audit = NoAuditService()
         status, body = self.svc.consume(apr, self.request())
         self.assertEqual((status, body["reason_code"]), (503, "audit_ack_missing"))
         self.assertTrue(body["error"]["retryable"])
-        self.assertEqual(self.store_state(apr), "approved")  # not consumed
+        self.assertEqual(self.store_state(apr), "consumed")
+        self.assertEqual(self.svc.consume(apr, self.request(call_id="call-2"))[1]["reason_code"],
+                         "approval_already_consumed")
 
-    def test_rejecting_audit_ack_leaves_approval_usable(self) -> None:
+    def test_rejected_consume_ack_is_replayed_with_the_same_event_id(self) -> None:
         apr = self.decide()  # create is acked
-        self.svc.audit = FakeAck(False)
+        rejecting = FakeAck(False)
+        self.svc.audit = rejecting
         self.assertEqual(self.svc.consume(apr, self.request())[1]["reason_code"], "audit_ack_missing")
+        consumed_event_id = next(e["event_id"] for e in rejecting.events if e["event_type"] == "approval_consumed")
+        self.assertIsNotNone(self.svc.store.outbox_row(consumed_event_id))
+        self.assertEqual(self.svc.store.outbox_row(consumed_event_id)["delivered"], 0)
+        # Audit recovers: replay delivers the same committed event (same event_id, same bytes).
         self.svc.audit = FakeAck(True)
-        self.assertEqual(self.svc.consume(apr, self.request())[0], 200)
+        self.assertEqual(self.svc.replay(), 1)
+        self.assertEqual(self.svc.store.outbox_row(consumed_event_id)["delivered"], 1)
+        self.assertEqual(self.store_state(apr), "consumed")
 
     # --- concurrency and durability -------------------------------------------------------
     def test_concurrent_consume_has_exactly_one_winner(self) -> None:

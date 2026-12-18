@@ -155,6 +155,7 @@ def create_server(config: dict, service: ApprovalService | None = None,
                   host: str | None = None, port: int | None = None) -> ThreadingHTTPServer:
     if service is None:
         service = ApprovalService(ApprovalStore(config["db_path"]), audit=config["audit"])
+        service.replay()  # deliver any outbox rows left undelivered by an earlier crash (same event_id)
     return ThreadingHTTPServer(
         (host if host is not None else config["host"], config["port"] if port is None else port),
         make_handler(config["inbound"], service),

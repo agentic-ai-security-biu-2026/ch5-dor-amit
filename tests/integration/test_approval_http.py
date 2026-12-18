@@ -130,7 +130,9 @@ class ApprovalHttpTests(unittest.TestCase):
         apr = created["approval"]["approval_id"]
         status, body = call(f"{self.base}/approvals/{apr}/consume", REQUEST, POLICY)
         self.assertEqual((status, body["reason_code"]), (503, "audit_ack_missing"))
-        self.assertEqual(call(f"{self.base}/approvals/{apr}/check", REQUEST, POLICY)[1]["valid"], True)
+        # consume committed before the failed ACK: the approval is consumed, so check is not valid
+        self.assertEqual(call(f"{self.base}/approvals/{apr}/check", REQUEST, POLICY)[1]["reason_code"],
+                         "approval_already_consumed")
 
     def test_consume_with_ack_succeeds_once_over_http(self) -> None:
         _, created = self.create(ONCALL)
