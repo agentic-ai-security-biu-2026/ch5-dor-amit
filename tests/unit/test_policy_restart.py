@@ -372,6 +372,41 @@ class RestartTests(unittest.TestCase):
                                     "action_binding": binding_for(ARGS), "incident_id": INC})
         self.assertEqual(receipt.ack_id, "ack-" + "1" * 32)
 
+    # --- single-use evidence (F3): a failed or UNKNOWN attempt cannot be retried on the same diagnostic ----
+
+    def test_a_failed_attempt_cannot_be_retried_with_the_same_stale_evidence(self) -> None:
+        self.forward = Forward(envelope=restart_envelope("failed", iso(NOW)), log=self.log)
+        self.assertEqual(authorize_restart(self.payload(), self.deps())[3], "restart_failed")
+        self.forward.calls.clear()
+        # Same evidence, still inside the 10-minute window, and no cooldown after a failure. Still denied.
+        self.assert_denied(authorize_restart(self.payload(call_id="call-2"), self.deps()), "precondition_failed")
+
+    def test_an_unknown_attempt_cannot_be_retried_with_the_same_evidence(self) -> None:
+        self.forward = Forward(status=503, envelope={"ok": False}, log=self.log)
+        self.assertEqual(authorize_restart(self.payload(), self.deps())[3], "restart_unknown")
+        self.forward.calls.clear()
+        self.assert_denied(authorize_restart(self.payload(call_id="call-2"), self.deps()), "precondition_failed")
+
+    def test_a_denied_attempt_also_uses_up_the_evidence(self) -> None:
+        self.audit.up = False  # ACK #1 missing: no forward, but the evidence was claimed
+        self.assert_denied(authorize_restart(self.payload(), self.deps()), "audit_ack_missing")
+        self.audit.up = True
+        self.assert_denied(authorize_restart(self.payload(call_id="call-2"), self.deps()), "precondition_failed")
+
+    def test_a_new_diagnostic_allows_a_retry_after_a_failure(self) -> None:
+        self.forward = Forward(envelope=restart_envelope("failed", iso(NOW)), log=self.log)
+        authorize_restart(self.payload(), self.deps())
+        self.forward = Forward(log=self.log)  # the retry now succeeds
+        self.record("d" * 32, NOW - timedelta(minutes=1))
+        status, body, decision, reason = authorize_restart(
+            self.payload(call_id="call-2", args={**ARGS, "evidence_ref": "d" * 32}), self.deps())
+        self.assertEqual((decision, reason), ("allow", "restart_executed"))
+
+    def test_evidence_is_claimed_at_most_once_at_the_state_level(self) -> None:
+        self.state.claim_evidence("att-1", EVIDENCE, INC, SVC)
+        with self.assertRaises(R.EvidenceAlreadyUsed):
+            self.state.claim_evidence("att-2", EVIDENCE, INC, SVC)
+
     def test_a_rejecting_verifier_denies(self) -> None:
         self.verifier.ok = False
         self.assert_denied(authorize_restart(self.payload(), self.deps()), "audit_ack_missing")

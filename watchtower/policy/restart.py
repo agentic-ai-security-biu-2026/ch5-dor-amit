@@ -42,7 +42,7 @@ from watchtower.common.audit_client import AckReceipt
 from watchtower.common.audit_events import EventError, build_event
 
 from .state import (
-    CONFIRMED_EXECUTED, CONFIRMED_FAILED, NOT_EXECUTED, UNKNOWN, PolicyState, parse_utc,
+    CONFIRMED_EXECUTED, CONFIRMED_FAILED, NOT_EXECUTED, UNKNOWN, EvidenceAlreadyUsed, PolicyState, parse_utc,
 )
 
 RESTART_PATH_ENABLED = False  # NOT configuration. Flip only by a reviewed code change after Wave 2 sign-off.
@@ -241,6 +241,16 @@ def authorize_restart(payload: dict, deps: RestartDeps) -> tuple[int, dict, str,
     if problem is not None:
         return _deny("precondition_failed", problem)
 
+    # Single-use evidence. Claimed now, before ACK #1 and the approval consume, so a failed, denied or UNKNOWN
+    # attempt can never be retried on the same diagnostic. A denial before the forward also uses it up: a new
+    # diagnostic is then required (conservative, fail closed).
+    attempt_id = uuid.uuid4().hex
+    try:
+        deps.state.claim_evidence(attempt_id, args["evidence_ref"], incident_id, SERVICE_NAME)
+    except EvidenceAlreadyUsed:
+        return _deny("precondition_failed",
+                     "diagnostic evidence was already used by a restart attempt; a new diagnostic is required")
+
     binding = binding_for(args)
     try:
         intent = _event("restart_authorization_intent", severity="high", incident_id=incident_id,
@@ -273,7 +283,6 @@ def authorize_restart(payload: dict, deps: RestartDeps) -> tuple[int, dict, str,
 
     # Step 6. The attempt is written before the forward. It stays open (UNKNOWN) unless the Backend's answer
     # is recorded below. An exception from forward() leaves it open, which blocks restarts until reconciled.
-    attempt_id = uuid.uuid4().hex
     deps.state.record_restart_started(attempt_id, call_id, SERVICE_NAME, _iso(now))
     fwd_status, envelope = deps.forward(ACTION, args)
     outcome, completed = restart_outcome(fwd_status, envelope)

@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS diagnostic_evidence (
     service              TEXT NOT NULL,
     check_name           TEXT NOT NULL,
     backend_generated_at TEXT NOT NULL,
-    recorded_at          TEXT NOT NULL
+    recorded_at          TEXT NOT NULL,
+    consumed_by_attempt  TEXT
 );
 CREATE TABLE IF NOT EXISTS restart_attempts (
     attempt_id           TEXT PRIMARY KEY,
@@ -56,6 +57,10 @@ CREATE TABLE IF NOT EXISTS restart_attempts (
     resolved_at          TEXT
 );
 """
+
+class EvidenceAlreadyUsed(RuntimeError):
+    """The diagnostic evidence was already claimed by an earlier restart attempt (single use)."""
+
 
 # The effective outcome of an attempt: a reconciliation, if any, overrides the recorded outcome.
 # A NULL result (open or lost attempt) is UNKNOWN.
@@ -96,8 +101,23 @@ class PolicyState:
     def record_evidence(self, execution_id: str, incident_id: str, service: str, check: str,
                         backend_generated_at: str, recorded_at: str) -> None:
         with self.write() as con:
-            con.execute("INSERT OR IGNORE INTO diagnostic_evidence VALUES (?, ?, ?, ?, ?, ?)",
+            con.execute("INSERT OR IGNORE INTO diagnostic_evidence (execution_id, incident_id, service, check_name, "
+                        "backend_generated_at, recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
                         (execution_id, incident_id, service, check, backend_generated_at, recorded_at))
+
+    def claim_evidence(self, attempt_id: str, execution_id: str, incident_id: str, service: str) -> None:
+        """Single-use evidence: the first restart attempt that starts with it claims it, whatever its outcome.
+
+        Atomic (BEGIN IMMEDIATE). A second attempt with the same evidence raises EvidenceAlreadyUsed, so a failed
+        or UNKNOWN attempt can never be retried on the evidence it already used.
+        """
+        with self.write() as con:
+            cur = con.execute(
+                "UPDATE diagnostic_evidence SET consumed_by_attempt = ? "
+                "WHERE execution_id = ? AND incident_id = ? AND service = ? AND consumed_by_attempt IS NULL",
+                (attempt_id, execution_id, incident_id, service))
+            if cur.rowcount != 1:
+                raise EvidenceAlreadyUsed("diagnostic evidence is unknown or was already used by an attempt")
 
     def evidence_generated_at(self, execution_id: str, incident_id: str, service: str) -> str | None:
         """Backend-generated time of a matching outage diagnostic, or None. Matches on all three fields."""
