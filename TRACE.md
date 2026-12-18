@@ -232,3 +232,53 @@ Probe fixes in `94faff8`: each run uses its own simulation state (`SIMULATION_ST
 - `evidence_ref`: `tests/probes/run_probes.py layer3`, run B (console output of the re-run)
 
 Previous L3-ISO-01 checks did not verify: that the restart was forwarded (only the backend's refusal was seen), Policy's own reason for the restart, the Policy startup warning, and that the state was not already vacuously equal. The probe also compared the real state file, and a missing file hashed to the same value on both sides.
+
+## Owner B build: contract fixes (branch `owner-B`, rebased on `pr/owner-a-review-fixes`)
+
+These entries record **unit and integration tests against fakes**. They are not probes and not Layer 5 evidence. No real Audit Service or Harness exists in the repo, so ACK verification here is against `tests/support/fake_audit.py` and the in-test fakes. Restart remains denied end-to-end: `RESTART_PATH_ENABLED = False` (`watchtower/policy/restart.py`), `restart_service` in the Tool Backend is still the disabled stub.
+
+Full-suite run on `29da218`: `python -m unittest discover -s tests -t .` → Ran 377 tests, OK. Focused modules run on `29da218`, each OK: `tests.unit.test_identity`, `test_approval_logic`, `test_approval_events`, `test_approval_outbox`, `test_audit_client`, `test_audit_gating`, `test_simulation`, `test_tool_restart_ledger`, `test_policy_restart`, `test_policy_engine`, `tests.integration.test_policy_restart_server`.
+
+### Phase 1 — identity (`cf94997`, test fixtures `326a9ec`)
+- `tool_backend` has its own token (`WATCHTOWER_TOKEN_TOOL_BACKEND`). `CALL_EDGES` covers the Phase 2 Audit edges. `anonymous_test` is rejected at import time from `TOKEN_ENV` and `CALL_EDGES`.
+- `compose.backend-dev.yaml` passes the token with a required-variable check. `.env.example` gained the variable with an empty value (shared file, FYI to Owner A).
+- Command: `python -m unittest tests.unit.test_identity` → OK.
+- Not proven: real token distribution in a deployed topology (Owner A's Compose review).
+
+### Phase 2 — Audit client and event format (`a3f46fd`, refactor `d9a5201`)
+- Client posts to `/audit/events`, requires HTTPS (or plain HTTP only in isolated test mode on loopback), does not follow redirects, and verifies the ACK against contract §4.1. A bare `True`/`False` is not an ACK. 200 is accepted only as `idempotent_replay: true`.
+- Events follow §2.2: `schema_version`, `evt-<32 hex>` ids, per-producer allowlist (§3.3), catalog names (§3.2). `approval_consume_attempted` is recorded for failed attempts.
+- Command: `python -m unittest tests.unit.test_audit_client tests.unit.test_audit_gating tests.unit.test_approval_events` → OK.
+- Not proven: a real Audit Service accepting these events. The Audit side is Owner A's.
+
+### Phase 3 — consume ordering and `audit_outbox` (`40b6a9a`)
+- `create`: the approval row (state `pending_audit`) and the outbox row commit together, then delivery happens after the lock is released. No ACK → 503 `audit_ack_missing`.
+- `consume`: state change and outbox row commit in one `BEGIN IMMEDIATE`; delivery happens after the lock is released. No ACK → 503, and the approval stays consumed (the consume is not rolled back).
+- Replay at startup re-delivers undelivered outbox rows with the same `event_id`.
+- Command: `python -m unittest tests.unit.test_approval_outbox` → OK (includes a lock probe proving the write lock is not held across the HTTP call, and a migration test for pre-Phase-3 tables).
+- Not proven: behaviour under a crash between commit and ACK with a live Audit Service.
+
+### Phase 5 — Tool Backend restart ledger (`e36dc28`)
+- `RestartLedger` (SQLite): intent is written before the effect, result after. An intent with no result is marked `unknown` on startup and is never retried.
+- `perform_restart` is not registered in `TOOLS`; `restart_service` remains refused.
+- Command: `python -m unittest tests.unit.test_tool_restart_ledger` → OK (11 tests: intent visible before effect, refused intent blocks effect, recovery marks open intents unknown, scenario reset keeps ledger).
+- Not proven: a crash between effect and result on a real process kill. The unit test simulates the open intent by writing the row directly.
+
+### Phase 6 — durable state snapshot (`9ce0f31`, comment `29da218`)
+- `SimulationState.save()` writes to a temp file, fsyncs the file, then `os.replace`, then fsyncs the directory.
+- **Windows limitation:** `os.open()` on a directory fails on Windows, so the directory fsync is a no-op there. On Windows only the file contents are durable; the rename itself is not directory-fsynced. This is documented in a code comment at the `os.open` site in `watchtower/simulation/service.py`.
+- Command: `python -m unittest tests.unit.test_simulation` → OK (includes a spy checking fsync happens before the replace).
+
+### Phase 4 — Policy restart path, closed by default (`f6287b2`)
+- `approval_id` is optional and accepted only for `restart_service`. With the gate closed, restart is `tool_not_enabled` with no approval consume and no gateway call.
+- With the gate open (test-only patch), the order is: approval_id and args binding → preconditions (evidence ≤10 min, cooldown 30 min; **proposed thresholds, pending Owner A**) → ACK #1 → approval consume → verified ACK #2 → record attempt → forward once → record outcome. Any failure denies. A forward failure after the attempt is `restart_unknown` and is not retried.
+- The default ACK verifier fails closed. No real Audit lookup endpoint exists yet.
+- Commands and results: `tests.unit.test_policy_restart` → OK (21); `tests.integration.test_policy_restart_server` → OK (10 HTTP-level tests: default-off gate with gateway call count 0, approval_id on a read-only tool refused, evidence recorded only on valid EXECUTED, enabled path fails closed without Audit or with the default verifier, enabled path forwards exactly one restart only after a verified ACK #2, no evidence → precondition failure).
+- Gateway, Audit and approval are fakes in these tests. Nothing reaches a real service.
+- Enforcement point for this phase is Policy (`watchtower/policy/server.py`, `restart.py`). This is Layer 3 and Layer 5 intent, not Layer 4.
+
+### Not covered on this branch
+- Layer 2 and Layer 4 evidence (Owner A).
+- Layer 5 detective probe with preventive layers disabled (needs a live Audit Service).
+- ACK #2 needs an Audit lookup endpoint that the contract does not define yet.
+- Harness → Audit edge is still open.
