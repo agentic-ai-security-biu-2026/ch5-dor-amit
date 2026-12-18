@@ -50,6 +50,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from watchtower.common.audit_client import AuditClient
+from .receipt_client import ReceiptClient
 
 from . import restart as restart_path
 from .approval_client import ApprovalClient
@@ -125,6 +126,11 @@ def load_config(env: dict | None = None) -> dict:
                              ca_file=(env.get("POLICY_AUDIT_CA_FILE") or "").strip() or None,
                              allow_plain_http=_remote_client_allowed_plain(audit_url, env))
                  if audit_url else None)
+        # Same identity and CA as the Audit client: policy_enforcement -> audit_service (no new token).
+        receipts = (ReceiptClient(audit_url, outbound_token,
+                                  ca_file=(env.get("POLICY_AUDIT_CA_FILE") or "").strip() or None,
+                                  allow_plain_http=_remote_client_allowed_plain(audit_url, env))
+                    if audit_url else None)
         approval = (ApprovalClient(approval_url, outbound_token,
                                    ca_file=(env.get("APPROVAL_CA_FILE") or "").strip() or None,
                                    allow_plain_http=_remote_client_allowed_plain(approval_url, env))
@@ -140,6 +146,7 @@ def load_config(env: dict | None = None) -> dict:
         "port": int(env.get("POLICY_PORT", "8093")),
         "state_path": Path(env.get("POLICY_STATE_DB") or DEFAULT_STATE_DB),
         "audit": audit,
+        "receipts": receipts,
         "approval": approval,
     }
 
@@ -197,7 +204,7 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
         state=state,
         audit=config.get("audit") or _NoAuditSink(),
         approval=config.get("approval") or _NoApproval(),
-        verifier=config.get("ack_verifier") or restart_path.UnavailableAckVerifier(),
+        receipts=config.get("receipts") or restart_path.UnavailableReceiptLookup(),
         forward=lambda tool, args: forward_to_gateway(config, tool, args),
     )
 

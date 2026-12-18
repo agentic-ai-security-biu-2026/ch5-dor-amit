@@ -7,9 +7,9 @@ Order (audit contract 8.4), every step fail-closed:
   3. ACK #1: Policy submits restart_authorization_intent to Audit and needs a verified receipt.
   4. approval consume (approval_interface): committed before its own ACK. Policy gets 200 + receipt only
      when that ACK succeeded.
-  5. ACK #2: Policy verifies the receipt through a verifier. The default verifier fails closed, because
-     the real verification endpoint (a read-only Audit lookup) does not exist yet. A relayed receipt is
-     never enough on its own.
+  5. ACK #2: Policy looks up approval_consumed on audit_service (GET /audit/receipts/{event_id}) and checks
+     every binding field against values it computed itself. The default lookup fails closed. A relayed
+     receipt is never trusted.
   6. restart attempt recorded, then forwarded to the gateway. The outcome is recorded as observed. A
      timeout or unknown outcome is never retried. An attempt whose outcome is never recorded (a crash or
      an exception mid-forward) stays open, and an open attempt counts as UNKNOWN.
@@ -40,6 +40,7 @@ from typing import Callable, Protocol
 
 from watchtower.common.audit_client import AckReceipt
 from watchtower.common.audit_events import EventError, build_event
+from .receipt_client import valid_event_id
 
 from .state import (
     CONFIRMED_EXECUTED, CONFIRMED_FAILED, NOT_EXECUTED, UNKNOWN, EvidenceAlreadyUsed, PolicyState, parse_utc,
@@ -78,16 +79,41 @@ OUTCOME_DECISION = {
 }
 
 
-class AckVerifier(Protocol):
-    def verify(self, receipt: AckReceipt, expected: dict) -> bool:
-        """True only when Audit itself confirms the receipt matches the expected event."""
+class ReceiptLookup(Protocol):
+    def get(self, event_id: str) -> dict | None:
+        """GET /audit/receipts/{event_id} on audit_service. Returns the receipt body, or None on any failure."""
 
 
-class UnavailableAckVerifier:
-    """Default: no Audit lookup endpoint exists, so ACK #2 cannot be verified. Fails closed."""
+class UnavailableReceiptLookup:
+    """Default: no Audit receipt lookup is configured, so ACK #2 cannot be verified. Fails closed."""
 
-    def verify(self, receipt: AckReceipt, expected: dict) -> bool:
+    def get(self, event_id: str) -> dict | None:
+        return None
+
+
+ACK_ID_RE = re.compile(r"^ack-[0-9a-f]{32}$")
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def verify_approval_receipt(receipt: object, event_id: str, expected: dict) -> bool:
+    """ACK #2 check (audit contract 4.2). Every field Policy relies on is checked against a value Policy holds.
+
+    `expected` is built by Policy from the approval and from its own restart args. The relayed body is never
+    trusted, and the binding is recomputed by the caller, not copied from what approval_interface sent.
+    """
+    if not isinstance(receipt, dict):
         return False
+    if receipt.get("ok") is not True or receipt.get("durable_ack") is not True:
+        return False
+    if receipt.get("status") != "durably_persisted" or receipt.get("event_id") != event_id:
+        return False
+    if not (isinstance(receipt.get("ack_id"), str) and ACK_ID_RE.match(receipt["ack_id"])):
+        return False
+    if not (isinstance(receipt.get("payload_sha256"), str) and SHA256_HEX_RE.match(receipt["payload_sha256"])):
+        return False
+    if _timestamp(receipt.get("persisted_at_utc")) is None:
+        return False
+    return all(receipt.get(key) == value for key, value in expected.items())
 
 
 class ApprovalConsumer(Protocol):
@@ -104,7 +130,7 @@ class RestartDeps:
     state: PolicyState
     audit: AuditSink
     approval: ApprovalConsumer
-    verifier: AckVerifier
+    receipts: ReceiptLookup
     forward: Callable[[str, dict], tuple[int, dict]]
     clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
 
@@ -270,16 +296,19 @@ def authorize_restart(payload: dict, deps: RestartDeps) -> tuple[int, dict, str,
         reason = body.get("reason_code") if isinstance(body, dict) else None
         return _deny(reason if isinstance(reason, str) else "audit_ack_missing",
                      "approval was not consumed; restart not attempted")
-    relayed = body.get("ack") if isinstance(body, dict) else None
-    if not isinstance(relayed, dict):
-        return _deny("audit_ack_missing", "approval consumed without an ACK receipt; restart not attempted")
-    receipt2 = AckReceipt(ack_id=str(relayed.get("ack_id")), event_id=str(relayed.get("event_id")),
-                          payload_sha256=str(relayed.get("payload_sha256")),
-                          persisted_at_utc=str(relayed.get("persisted_at_utc")))
-    expected = {"event_type": "approval_consumed", "approval_id": approval_id, "call_id": call_id,
-                "action_binding": binding, "incident_id": incident_id}
-    if not deps.verifier.verify(receipt2, expected):
-        return _deny("audit_ack_missing", "ACK #2 (approval_consumed) could not be verified; restart not attempted")
+    # ACK #2 (audit contract 4.2). Policy takes only the event_id from the relay, validates it, and then looks the
+    # event up on audit_service itself. Every binding field is checked against a value Policy computed: `binding`
+    # is recomputed from Policy's own restart args above. Any relayed binding or receipt is ignored.
+    relayed_event = body.get("event_id") if isinstance(body, dict) else None
+    if not valid_event_id(relayed_event):
+        return _deny("audit_ack_missing", "approval consumed without a valid event_id; restart not attempted")
+    receipt2 = deps.receipts.get(relayed_event)
+    expected = {"event_type": "approval_consumed", "authenticated_source": "approval_interface",
+                "correlation_id": approval_id, "approval_id": approval_id, "call_id": call_id,
+                "action_binding": binding}
+    if not verify_approval_receipt(receipt2, relayed_event, expected):
+        return _deny("audit_ack_missing", "ACK #2 (approval_consumed) could not be verified by receipt lookup; "
+                                          "restart not attempted")
 
     # Step 6. The attempt is written before the forward. It stays open (UNKNOWN) unless the Backend's answer
     # is recorded below. An exception from forward() leaves it open, which blocks restarts until reconciled.

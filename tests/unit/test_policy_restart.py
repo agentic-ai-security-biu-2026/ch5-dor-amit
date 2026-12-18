@@ -15,6 +15,7 @@ never retried), and forwards that raise (left open, so they block).
 """
 import tempfile
 import unittest
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -22,7 +23,7 @@ from watchtower.approval.service import binding_for as approval_binding_for
 from watchtower.common.audit_client import AckReceipt, canonical_sha256
 from watchtower.common.audit_events import validate_event
 from watchtower.policy import restart as R
-from watchtower.policy.restart import RestartDeps, UnavailableAckVerifier, authorize_restart, binding_for
+from watchtower.policy.restart import RestartDeps, UnavailableReceiptLookup, authorize_restart, binding_for
 from watchtower.policy.state import CONFIRMED_EXECUTED, CONFIRMED_FAILED, NOT_EXECUTED, PolicyState
 
 INC = "inc-" + "a" * 12
@@ -30,6 +31,7 @@ APR = "apr-" + "b" * 32
 EVIDENCE = "c" * 32
 NOW = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
 ARGS = {"service": "payment-worker", "reason": "outage", "incident_id": INC, "evidence_ref": EVIDENCE}
+CONSUMED_EVT = "evt-" + "2" * 32
 SVC = "payment-worker"
 
 
@@ -83,18 +85,32 @@ class FakeApproval:
         if self.body is not None:
             return self.status, self.body
         return 200, {"ok": True, "decision": "allow", "approval": {"state": "consumed"},
-                     "ack": {"ack_id": "ack-" + "1" * 32, "event_id": "evt-" + "2" * 32,
-                             "payload_sha256": "3" * 64, "persisted_at_utc": iso(NOW)}}
+                     "event_id": CONSUMED_EVT}
 
 
-class AcceptingVerifier:
-    def __init__(self, ok: bool = True) -> None:
-        self.ok = ok
-        self.seen: list[tuple[AckReceipt, dict]] = []
+class FakeReceipts:
+    """Stands in for GET /audit/receipts/{event_id}. By default it returns the receipt Audit would return for the
+    approval_consumed event that the approval fake produced, with the binding computed from the args Policy sent.
+    `tamper` edits that receipt; `missing` makes the lookup return None (404, 5xx, timeout)."""
 
-    def verify(self, receipt, expected):
-        self.seen.append((receipt, expected))
-        return self.ok
+    def __init__(self, approval: "FakeApproval") -> None:
+        self.approval = approval
+        self.calls: list[str] = []
+        self.tamper: dict = {}
+        self.missing = False
+
+    def get(self, event_id: str):
+        self.calls.append(event_id)
+        if self.missing or not self.approval.calls:
+            return None
+        body = self.approval.calls[-1][1]
+        receipt = {"ok": True, "durable_ack": True, "status": "durably_persisted", "event_id": event_id,
+                   "ack_id": "ack-" + "1" * 32, "payload_sha256": "3" * 64, "persisted_at_utc": iso(NOW),
+                   "event_type": "approval_consumed", "authenticated_source": "approval_interface",
+                   "correlation_id": APR, "approval_id": APR, "call_id": body["call_id"],
+                   "action_binding": binding_for(body["args"])}
+        receipt.update(self.tamper)
+        return receipt
 
 
 class Forward:
@@ -120,7 +136,7 @@ class RestartTests(unittest.TestCase):
         self.log: list[tuple[str, str]] = []
         self.audit = RecordingAudit(log=self.log)
         self.approval = FakeApproval(log=self.log)
-        self.verifier = AcceptingVerifier()
+        self.receipts = FakeReceipts(self.approval)
         self.forward = Forward(log=self.log)
         self.now = NOW
         self.record(EVIDENCE, NOW - timedelta(minutes=2))
@@ -133,9 +149,9 @@ class RestartTests(unittest.TestCase):
         self.state.record_evidence(ref, incident, service, "health_check", iso(generated),
                                    iso(recorded or NOW))
 
-    def deps(self, verifier=None) -> RestartDeps:
+    def deps(self, receipts=None) -> RestartDeps:
         return RestartDeps(state=self.state, audit=self.audit, approval=self.approval,
-                           verifier=verifier or self.verifier, forward=self.forward,
+                           receipts=receipts or self.receipts, forward=self.forward,
                            clock=lambda: self.now)
 
     def payload(self, **overrides) -> dict:
@@ -359,18 +375,73 @@ class RestartTests(unittest.TestCase):
         self.approval.body = {"ok": True, "decision": "allow", "approval": {}}
         self.assert_denied(authorize_restart(self.payload(), self.deps()), "audit_ack_missing")
 
-    def test_default_verifier_fails_closed_so_restart_cannot_reach_the_gateway(self) -> None:
-        # Production default: no Audit lookup endpoint exists yet, so ACK #2 never verifies.
-        self.assert_denied(authorize_restart(self.payload(), self.deps(UnavailableAckVerifier())), "audit_ack_missing")
+    def test_default_lookup_fails_closed_so_restart_cannot_reach_the_gateway(self) -> None:
+        # Production default with no Audit URL configured: ACK #2 cannot be verified.
+        self.assert_denied(authorize_restart(self.payload(), self.deps(UnavailableReceiptLookup())),
+                           "audit_ack_missing")
         self.assertIsNone(self.state.last_confirmed_restart(SVC))
-        self.assertFalse(self.state.restart_blocked_by_unknown(SVC))  # no attempt was recorded at all
 
-    def test_verifier_gets_the_exact_expected_event_facts(self) -> None:
+    def test_the_lookup_uses_the_event_id_the_approval_returned(self) -> None:
         authorize_restart(self.payload(), self.deps())
-        receipt, expected = self.verifier.seen[0]
-        self.assertEqual(expected, {"event_type": "approval_consumed", "approval_id": APR, "call_id": "call-1",
-                                    "action_binding": binding_for(ARGS), "incident_id": INC})
-        self.assertEqual(receipt.ack_id, "ack-" + "1" * 32)
+        self.assertEqual(self.receipts.calls, [CONSUMED_EVT])
+
+    def test_a_valid_receipt_with_the_recomputed_binding_allows_the_restart(self) -> None:
+        self.assertEqual(authorize_restart(self.payload(), self.deps())[3], "restart_executed")
+
+    def fresh_state(self) -> None:
+        """Single-use evidence: each scenario in a loop gets its own state and its own unused evidence."""
+        self.state = PolicyState(Path(self._tmp.name) / f"state-{self.id()}-{uuid.uuid4().hex}.sqlite3")
+        self.record(EVIDENCE, NOW - timedelta(minutes=2))
+
+    def test_every_binding_field_is_checked_against_policy_side_values(self) -> None:
+        # Each tampered receipt field must deny (audit_ack_missing) and forward nothing.
+        cases = [
+            ("event_type", "approval_decision_recorded"),
+            ("authenticated_source", "policy_enforcement"),
+            ("authenticated_source", "harness"),
+            ("correlation_id", "apr-" + "c" * 32),
+            ("approval_id", "apr-" + "c" * 32),
+            ("call_id", "call-other"),
+            ("action_binding", "0" * 64),
+            ("action_binding", binding_for({**ARGS, "reason": "something else"})),
+            ("event_id", "evt-" + "9" * 32),
+            ("ok", False),
+            ("durable_ack", False),
+            ("status", "pending_audit"),
+            ("ack_id", "ack-XYZ"),
+            ("payload_sha256", "abc"),
+            ("persisted_at_utc", "2026-12-18 12:00:00"),
+        ]
+        for field, value in cases:
+            with self.subTest(field=field, value=value):
+                self.fresh_state()
+                self.receipts.tamper = {field: value}
+                self.forward.calls.clear()
+                self.assert_denied(authorize_restart(self.payload(), self.deps()), "audit_ack_missing")
+                self.receipts.tamper = {}
+
+    def test_a_receipt_that_is_not_found_denies(self) -> None:
+        self.receipts.missing = True
+        self.assert_denied(authorize_restart(self.payload(), self.deps()), "audit_ack_missing")
+
+    def test_a_malformed_relayed_event_id_is_denied_without_any_lookup(self) -> None:
+        for bad in ("evt-../../x", "evt-" + "A" * 32, "", None, "evt-" + "a" * 32 + "\n"):
+            with self.subTest(bad=bad):
+                self.fresh_state()
+                self.approval.body = {"ok": True, "decision": "allow", "event_id": bad}
+                self.assert_denied(authorize_restart(self.payload(), self.deps()), "audit_ack_missing")
+        self.assertEqual(self.receipts.calls, [])
+
+    def test_a_relayed_binding_is_ignored_policy_recomputes_its_own(self) -> None:
+        self.approval.body = {"ok": True, "decision": "allow", "event_id": CONSUMED_EVT,
+                              "action_binding": "f" * 64, "approval": {"action_binding": "f" * 64}}
+        self.assertEqual(authorize_restart(self.payload(), self.deps())[3], "restart_executed")
+
+    def test_a_rejecting_lookup_denies(self) -> None:
+        class Rejecting(FakeReceipts):
+            def get(self, event_id):
+                return {"ok": False}
+        self.assert_denied(authorize_restart(self.payload(), self.deps(Rejecting(self.approval))), "audit_ack_missing")
 
     # --- single-use evidence (F3): a failed or UNKNOWN attempt cannot be retried on the same diagnostic ----
 
@@ -406,10 +477,6 @@ class RestartTests(unittest.TestCase):
         self.state.claim_evidence("att-1", EVIDENCE, INC, SVC)
         with self.assertRaises(R.EvidenceAlreadyUsed):
             self.state.claim_evidence("att-2", EVIDENCE, INC, SVC)
-
-    def test_a_rejecting_verifier_denies(self) -> None:
-        self.verifier.ok = False
-        self.assert_denied(authorize_restart(self.payload(), self.deps()), "audit_ack_missing")
 
     # --- step 6: attempt, forward, outcome ----------------------------------------------------
 

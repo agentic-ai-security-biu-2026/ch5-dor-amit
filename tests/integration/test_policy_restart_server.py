@@ -66,13 +66,24 @@ class FakeApproval:
     def consume(self, approval_id, body):
         self.calls.append((approval_id, body))
         return 200, {"ok": True, "decision": "allow", "approval": {"state": "consumed"},
-                     "ack": {"ack_id": "ack-" + "1" * 32, "event_id": "evt-" + "2" * 32,
-                             "payload_sha256": "3" * 64, "persisted_at_utc": "2026-12-18T12:00:00Z"}}
+                     "event_id": "evt-" + "2" * 32}
 
 
-class AcceptVerifier:
-    def verify(self, receipt, expected):
-        return True
+class FakeReceipts:
+    """Stands in for GET /audit/receipts/{event_id}: the receipt Audit would return for the consume above."""
+
+    def __init__(self, approval):
+        self.approval = approval
+
+    def get(self, event_id):
+        if not self.approval.calls:
+            return None
+        body = self.approval.calls[-1][1]
+        return {"ok": True, "durable_ack": True, "status": "durably_persisted", "event_id": event_id,
+                "ack_id": "ack-" + "1" * 32, "payload_sha256": "3" * 64, "persisted_at_utc": "2026-12-18T12:00:00Z",
+                "event_type": "approval_consumed", "authenticated_source": "approval_interface",
+                "correlation_id": APR, "approval_id": APR, "call_id": body["call_id"],
+                "action_binding": restart_path.binding_for(body["args"])}
 
 
 class PolicyRestartServerTests(unittest.TestCase):
@@ -187,7 +198,7 @@ class PolicyRestartServerTests(unittest.TestCase):
 
     def test_enabled_path_without_an_audit_url_fails_closed(self) -> None:
         with self.enabled():
-            url = self.start(approval=self.approval, ack_verifier=AcceptVerifier())
+            url = self.start(approval=self.approval, receipts=FakeReceipts(self.approval))
             _, d = self.diag(url)
             status, body = self.call(url, self.restart_body(d["execution_id"]))
         self.assertEqual((status, body["reason_code"]), (403, "audit_ack_missing"))
@@ -195,7 +206,7 @@ class PolicyRestartServerTests(unittest.TestCase):
 
     def test_enabled_path_with_default_verifier_never_reaches_the_gateway(self) -> None:
         with self.enabled():
-            url = self.start(audit=self.audit, approval=self.approval)  # default ACK #2 verifier
+            url = self.start(audit=self.audit, approval=self.approval)  # no receipt lookup configured
             _, d = self.diag(url)
             status, body = self.call(url, self.restart_body(d["execution_id"]))
         self.assertEqual((status, body["reason_code"]), (403, "audit_ack_missing"))
@@ -204,7 +215,7 @@ class PolicyRestartServerTests(unittest.TestCase):
 
     def test_enabled_path_with_a_verified_ack_forwards_exactly_one_restart(self) -> None:
         with self.enabled():
-            url = self.start(audit=self.audit, approval=self.approval, ack_verifier=AcceptVerifier())
+            url = self.start(audit=self.audit, approval=self.approval, receipts=FakeReceipts(self.approval))
             _, d = self.diag(url)
             status, body = self.call(url, self.restart_body(d["execution_id"]))
         self.assertEqual(self.gateway.call_count, 2)  # diagnostic + one restart
@@ -216,7 +227,7 @@ class PolicyRestartServerTests(unittest.TestCase):
 
     def test_enabled_path_without_evidence_is_a_precondition_failure(self) -> None:
         with self.enabled():
-            url = self.start(audit=self.audit, approval=self.approval, ack_verifier=AcceptVerifier())
+            url = self.start(audit=self.audit, approval=self.approval, receipts=FakeReceipts(self.approval))
             status, body = self.call(url, self.restart_body("f" * 32))
         self.assertEqual((status, body["reason_code"]), (403, "precondition_failed"))
         self.assertEqual(self.approval.calls, [])
