@@ -124,13 +124,13 @@ class OutboxTests(unittest.TestCase):
 
     # --- consume ---------------------------------------------------------------------
 
-    def test_consume_commits_before_ack_and_returns_the_receipt(self) -> None:
+    def test_consume_commits_before_ack_and_returns_the_raw_event_id(self) -> None:
         _, body = self.create()
         apr = body["approval"]["approval_id"]
         status, out = self.svc.consume(apr, self.request())
         self.assertEqual(status, 200)
-        self.assertEqual(out["ack"]["ack_id"], "ack-" + "f" * 32)
-        self.assertEqual(out["ack"]["payload_sha256"], canonical_sha256(self.audit.events[-1]))
+        self.assertEqual(out["event_id"], self.audit.events[-1]["event_id"])
+        self.assertNotIn("ack", out)  # the relayed receipt is no longer returned to Policy
 
     def test_lost_consume_ack_stays_consumed_and_replay_delivers_the_same_event(self) -> None:
         _, body = self.create()

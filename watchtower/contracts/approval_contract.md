@@ -104,7 +104,7 @@ Policy's `restart_service` request stays in the existing shape from `policy_cont
 - **Commit before ACK (Phase 3).** Create writes the row as `pending_audit` with its `approval_decision_recorded` outbox row in one transaction. Consume writes `consumed` with its `approval_consumed` (or `approval_consume_attempted`) outbox row in one transaction. The HTTP call to Audit runs after the commit with no lock held. Only a verified ACK marks the outbox row delivered. Create promotes `pending_audit` to `approved` or `denied` at that point. A `pending_audit` approval is not consumable (`approval_audit_pending`).
 - **Consume without ACK.** Returns 503 `audit_ack_missing`, so Policy must not forward. The approval stays `consumed` (approval contract section 6 and audit contract section 8.4 row 4). Replay delivers the committed event later with the same `event_id`.
 - **Replay.** `ApprovalService.replay()` runs at server startup and delivers every undelivered outbox row. Periodic replay while the server runs is not yet scheduled (open item).
-- **Consume response** on success includes `ack` (`ack_id`, `event_id`, `payload_sha256`, `persisted_at_utc`). Policy needs this to verify ACK #2. Policy-side verification is Phase 4.
+- **Consume response** on success includes `event_id`, the `approval_consumed` event this approval produced. The response is returned only after approval_interface's own ACK was verified. It no longer carries the receipt. Policy verifies ACK #2 itself by `GET /audit/receipts/{event_id}` (audit contract section 4.2) and recomputes every binding field, so it does not trust the relayed value.
 - **Migration:** a database created before Phase 3 is rebuilt once on startup, keeping all rows.
 
 ## 10. Still disabled

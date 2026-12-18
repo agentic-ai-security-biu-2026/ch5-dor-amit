@@ -354,8 +354,10 @@ class ApprovalService:
                 return _deny("audit_ack_missing",
                              "approval consumed locally but no Audit ACK yet; the outbox will retry; "
                              "Policy must not call the backend", 503)
+            # Only a verified ACK got us here. Policy does not trust this value: it looks the event up by
+            # event_id on audit_service (audit contract 4.2) and recomputes every binding field itself.
             return 200, {"ok": True, "decision": "allow", "approval": row,
-                         "ack": _receipt_json(receipt)}
+                         "event_id": receipt.event_id}
         recorded = attempt is not None and self._deliver(attempt["event_id"]) is not None
         status = 404 if reason == "approval_missing" else DENY_STATUS
         code, out = _deny(reason, f"approval not usable: {reason}", status)
