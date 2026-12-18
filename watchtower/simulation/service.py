@@ -85,13 +85,30 @@ class SimulationState:
         return base
 
     def save(self, data: dict) -> dict:
-        """Write a full state snapshot atomically. Used by the Scenario Controller."""
+        """Write a full state snapshot atomically and durably.
+
+        The temp file is flushed and fsynced before os.replace, so a crash leaves either the old or the
+        new complete snapshot. The directory is fsynced after the rename where the platform allows it
+        (POSIX). On Windows a directory cannot be fsynced, so rename durability is not guaranteed there.
+        """
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.state_file.with_suffix(".tmp")
         with tmp.open("w", encoding="utf-8") as fh:
             json.dump(data, fh, indent=2)
             fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, self.state_file)
+        try:
+            dir_fd = os.open(self.state_file.parent, os.O_RDONLY)
+        except OSError:
+            return data  # e.g. Windows: no directory handle; the file itself was fsynced above
+        try:
+            os.fsync(dir_fd)
+        except OSError:
+            pass
+        finally:
+            os.close(dir_fd)
         return data
 
     def break_service(self, now: str | None = None) -> dict:
