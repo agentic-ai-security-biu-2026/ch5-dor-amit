@@ -14,15 +14,21 @@ import secrets
 SCHEMA_VERSION = "1.0.0"
 
 # Producer -> catalog types it may emit, and the provenance it may use (audit contract 3.1-3.3).
+# Harness reports relayed by Policy (audit contract 3.4). Harness has no Audit identity and no edge: the only
+# legal form is source=policy_enforcement, actor=harness, actor_provenance=delegated_caller.
+RELAY_TYPES = frozenset({"input_trust_rejected", "harness_investigation_observed"})
+RELAY_ACTOR = "harness"
+
 SOURCE_RULES = {
     "approval_interface": {
         "types": frozenset({"approval_decision_recorded", "approval_consume_attempted", "approval_consumed"}),
         "provenance": frozenset({"asserted_human_approver", "delegated_caller"}),
     },
     "policy_enforcement": {
+        # RELAY_TYPES are Harness reports that Policy forwards (audit contract 3.4). Policy's own types are service_self.
         "types": frozenset({"restart_authorization_intent", "policy_restart_outcome_observed",
-                            "tool_policy_decision"}),
-        "provenance": frozenset({"service_self"}),
+                            "tool_policy_decision"}) | RELAY_TYPES,
+        "provenance": frozenset({"service_self", "delegated_caller"}),
     },
 }
 SEVERITIES = frozenset({"info", "warning", "high", "critical"})
@@ -119,6 +125,11 @@ def _check_provenance_rules(event: dict) -> None:
     prov, event_type, actor = event["actor_provenance"], event["event_type"], event["actor"]
     if prov not in SOURCE_RULES[source]["provenance"]:
         raise EventError(f"{source} may not use actor_provenance {prov}")
+    relay = (source == "policy_enforcement" and event_type in RELAY_TYPES)
+    if event_type in RELAY_TYPES and not (relay and prov == "delegated_caller" and actor == RELAY_ACTOR):
+        raise EventError("relayed Harness events need source policy_enforcement, actor harness, delegated_caller")
+    if relay and actor != RELAY_ACTOR:
+        raise EventError("policy_enforcement may report only harness as a relayed actor")
     if prov == "asserted_human_approver":
         if event_type != "approval_decision_recorded" or actor != "oncall_engineer":
             raise EventError("asserted_human_approver only for approval_decision_recorded by oncall_engineer")
@@ -127,8 +138,10 @@ def _check_provenance_rules(event: dict) -> None:
     elif prov == "delegated_caller":
         if actor == source or actor == "":
             raise EventError("delegated_caller actor must be a distinct known identity")
-        if actor != "policy_enforcement":
+        if source == "approval_interface" and actor != "policy_enforcement":
             raise EventError("approval_interface only reports policy_enforcement as delegated_caller")
+        if source == "policy_enforcement" and not relay:
+            raise EventError("policy_enforcement reports delegated_caller only for relayed Harness events")
     elif prov == "service_self":
         if actor != source:
             raise EventError("service_self actor must equal source")
