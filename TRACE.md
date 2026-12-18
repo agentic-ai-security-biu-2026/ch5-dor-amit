@@ -282,3 +282,12 @@ Full-suite run on `29da218`: `python -m unittest discover -s tests -t .` → Ran
 - Layer 5 detective probe with preventive layers disabled (needs a live Audit Service).
 - ACK #2 needs an Audit lookup endpoint that the contract does not define yet.
 - Harness → Audit edge is still open.
+
+### Phase 4 restart preconditions (owner-B, fake-backed; not a live probe)
+- Scope: Policy restart preconditions per IMPLEMENTATION_PLAN Phase 4. `RESTART_PATH_ENABLED` stays `False`; no restart reaches the gateway in normal operation.
+- Values: `EVIDENCE_MAX_AGE` = 10 min and `RESTART_COOLDOWN` = 30 min are PROPOSED MVP defaults agreed with Owner A, not frozen.
+- Command: `python -m unittest discover -s tests -t .` → Ran 401 tests, OK (includes `tests.unit.test_policy_restart`, `tests.unit.test_identity.TokenScopeTests`, `tests.unit.test_tools`, `tests.integration.test_policy_restart_server`).
+- Covered: outage evidence accepted only for critical/down health_check with Backend `generated_at_utc`; healthy, wrong-check, wrong-service, non-200, malformed and future timestamps rejected; freshness measured from the Backend time, not the record time; cooldown starts only on a Backend-confirmed execution; attempts, denials and confirmed failures do not start it; an open or UNKNOWN attempt blocks restarts indefinitely until explicit reconciliation.
+- Token scope: `WATCHTOWER_TOKEN_TOOL_BACKEND` is accepted only by `audit_service` and never authorizes a call to `tool_backend`; `tool_backend` accepts only `WATCHTOWER_TOKEN_MCP_GATEWAY`.
+- Not covered: a live Backend restart (the restart effect is not registered), the Audit lookup for ACK #2 (no endpoint yet; default verifier fails closed), and the operator reconciliation CLI (method only).
+- Open items: the `generated_at_utc` field on `run_diagnostic` is a proposed addition to a Wave 1 locked contract and needs Owner A review; the restart success envelope shape (`result.outcome`, `result.generated_at_utc`) is not yet in a contract.

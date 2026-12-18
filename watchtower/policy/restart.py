@@ -3,8 +3,7 @@ extension), approval_contract.md sections 7-8, audit_contract.md sections 4.1 an
 
 Order (audit contract 8.4), every step fail-closed:
   1. approval_id well formed; restart args exact and bound to the request incident.
-  2. deterministic preconditions: diagnostic evidence recorded by Policy and fresh; no restart of this
-     service inside the cooldown.
+  2. deterministic preconditions (below). Any fact that cannot be verified is a denial.
   3. ACK #1: Policy submits restart_authorization_intent to Audit and needs a verified receipt.
   4. approval consume (approval_interface): committed before its own ACK. Policy gets 200 + receipt only
      when that ACK succeeded.
@@ -12,15 +11,22 @@ Order (audit contract 8.4), every step fail-closed:
      the real verification endpoint (a read-only Audit lookup) does not exist yet. A relayed receipt is
      never enough on its own.
   6. restart attempt recorded, then forwarded to the gateway. The outcome is recorded as observed. A
-     timeout or unknown outcome is never retried.
+     timeout or unknown outcome is never retried. An attempt whose outcome is never recorded (a crash or
+     an exception mid-forward) stays open, and an open attempt counts as UNKNOWN.
+
+Step 2 preconditions (all deterministic; values are PROPOSED MVP DEFAULTS, not frozen):
+  a. No effective UNKNOWN restart outcome for this service. An UNKNOWN outcome blocks every restart
+     until an operator reconciles it (PolicyState.reconcile). The cooldown timer never clears it.
+  b. Outage evidence: a run_diagnostic that Policy saw succeed for this exact incident and service, whose
+     result is check=health_check, status=critical, service_status=down (see diagnostic_outage_evidence).
+     Its freshness is measured from the Backend-generated generated_at_utc, not from Policy's record time.
+     It must be no older than EVIDENCE_MAX_AGE and not in the future.
+  c. Cooldown: RESTART_COOLDOWN must have elapsed since the Backend completion time of the latest
+     CONFIRMED_EXECUTED restart. Starting an attempt, a denial, or a confirmed failure does not start it.
 
 Gating: RESTART_PATH_ENABLED is a code constant, not configuration, and it is False. While it is False,
 server.py never calls this module, so restart_service stays denied with tool_not_enabled. Tests set
 it through a patch. Steps 2-6 do not run in normal operation.
-
-Proposed thresholds (open items, not decided here, for Owner A review):
-  EVIDENCE_MAX_AGE  10 minutes between the diagnostic and the restart request
-  RESTART_COOLDOWN  30 minutes between two restart attempts for the same service
 """
 from __future__ import annotations
 
@@ -35,7 +41,9 @@ from typing import Callable, Protocol
 from watchtower.common.audit_client import AckReceipt
 from watchtower.common.audit_events import EventError, build_event
 
-from .state import PolicyState, parse_utc
+from .state import (
+    CONFIRMED_EXECUTED, CONFIRMED_FAILED, NOT_EXECUTED, UNKNOWN, PolicyState, parse_utc,
+)
 
 RESTART_PATH_ENABLED = False  # NOT configuration. Flip only by a reviewed code change after Wave 2 sign-off.
 SERVICE_NAME = "payment-worker"
@@ -46,8 +54,28 @@ EVIDENCE_REF_RE = re.compile(r"^[0-9a-f]{32}$")       # a Policy execution_id
 APPROVAL_ID_RE = re.compile(r"^apr-[0-9a-f]{32}$")
 INCIDENT_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 CALL_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-EVIDENCE_MAX_AGE = timedelta(minutes=10)  # PROPOSED (open item)
-RESTART_COOLDOWN = timedelta(minutes=30)  # PROPOSED (open item)
+TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+# PROPOSED MVP DEFAULTS. Owner A agreed to these values for the lab; they are not frozen and may change.
+EVIDENCE_MAX_AGE = timedelta(minutes=10)
+RESTART_COOLDOWN = timedelta(minutes=30)
+
+OUTAGE_CHECK = "health_check"
+OUTAGE_STATUS = "critical"
+OUTAGE_SERVICE_STATUS = "down"
+
+RESTART_REASON = {
+    CONFIRMED_EXECUTED: "restart_executed",
+    CONFIRMED_FAILED: "restart_failed",
+    NOT_EXECUTED: "restart_not_executed",
+    UNKNOWN: "restart_unknown",
+}
+OUTCOME_DECISION = {
+    CONFIRMED_EXECUTED: "executed",
+    CONFIRMED_FAILED: "failed",
+    NOT_EXECUTED: "rejected",
+    UNKNOWN: "unknown",
+}
 
 
 class AckVerifier(Protocol):
@@ -78,12 +106,68 @@ class RestartDeps:
     approval: ApprovalConsumer
     verifier: AckVerifier
     forward: Callable[[str, dict], tuple[int, dict]]
-    classify: Callable[[int, object], str]  # server.outcome_for: EXECUTED / DENIED / REJECTED / UNKNOWN
     clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
 
 
 def _iso(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _is_success(envelope: object) -> bool:
+    return isinstance(envelope, dict) and envelope.get("ok") is True and isinstance(envelope.get("result"), dict)
+
+
+def _timestamp(value: object) -> datetime | None:
+    """A strict YYYY-MM-DDTHH:MM:SSZ value as an aware datetime, or None. Anything else is not a time."""
+    if not (isinstance(value, str) and TIMESTAMP_RE.match(value)):
+        return None
+    try:
+        return parse_utc(value)
+    except ValueError:
+        return None
+
+
+def diagnostic_outage_evidence(args: dict, status: int, envelope: object) -> str | None:
+    """Return the Backend-generated time if this run_diagnostic result is valid outage evidence, else None.
+
+    Valid evidence needs all of: the request asked for health_check; the Backend answered 200 with ok=true;
+    the result is health_check, status critical, service_status down, for payment-worker; and the Backend
+    stamped a well-formed generated_at_utc. The incident and service binding is applied by the caller, which
+    stores the record with Policy's trusted incident_id. Nothing here reads LLM, Harness, or alert text.
+    """
+    if status != 200 or not _is_success(envelope):
+        return None
+    if args.get("check") != OUTAGE_CHECK or args.get("service") != SERVICE_NAME:
+        return None
+    diag = envelope["result"]
+    inner = diag.get("result")
+    if diag.get("check") != OUTAGE_CHECK or diag.get("status") != OUTAGE_STATUS:
+        return None
+    if not isinstance(inner, dict) or inner.get("service_status") != OUTAGE_SERVICE_STATUS:
+        return None
+    generated = diag.get("generated_at_utc")
+    return generated if _timestamp(generated) is not None else None
+
+
+def restart_outcome(status: int, envelope: object) -> tuple[str, str | None]:
+    """Classify a restart forward as (outcome, Backend completion time). Only the Backend's own answer counts.
+
+    A 200 is CONFIRMED_EXECUTED or CONFIRMED_FAILED only when result.outcome says so and result.generated_at_utc
+    is well formed. A 4xx means the Backend did not act. Anything else, including a 200 without that proof,
+    is UNKNOWN.
+    """
+    if status == 200 and _is_success(envelope):
+        result = envelope["result"]
+        completed = result.get("generated_at_utc")
+        if _timestamp(completed) is not None:
+            if result.get("outcome") == "executed":
+                return CONFIRMED_EXECUTED, completed
+            if result.get("outcome") == "failed":
+                return CONFIRMED_FAILED, completed
+        return UNKNOWN, None
+    if 400 <= status < 500:
+        return NOT_EXECUTED, None
+    return UNKNOWN, None
 
 
 def binding_for(args: dict) -> str:
@@ -111,24 +195,26 @@ def restart_args_ok(args: object, incident_id: str) -> str | None:
 
 
 def _precondition(deps: RestartDeps, args: dict, incident_id: str, now: datetime) -> str | None:
-    """Deterministic preconditions (proposed). Any fact that cannot be verified is a failure."""
-    recorded = deps.state.evidence_recorded_at(args["evidence_ref"], incident_id, SERVICE_NAME)
-    if recorded is None:
-        return "no diagnostic evidence recorded by Policy for this incident and service"
-    if now - parse_utc(recorded) > EVIDENCE_MAX_AGE:
+    """Step 2 (a-c). Any fact that cannot be verified is a failure."""
+    if deps.state.restart_blocked_by_unknown(SERVICE_NAME):
+        return "an earlier restart has an unknown outcome and is not reconciled; all restarts are blocked"
+    generated = deps.state.evidence_generated_at(args["evidence_ref"], incident_id, SERVICE_NAME)
+    if generated is None:
+        return "no outage diagnostic evidence recorded by Policy for this incident and service"
+    generated_at = parse_utc(generated)
+    if generated_at > now:
+        return "diagnostic evidence is stamped in the future"
+    if now - generated_at > EVIDENCE_MAX_AGE:
         return "diagnostic evidence is older than the allowed age"
-    last = deps.state.last_restart_started(SERVICE_NAME)
+    last = deps.state.last_confirmed_restart(SERVICE_NAME)
     if last is not None and now - parse_utc(last) < RESTART_COOLDOWN:
-        return "restart cooldown has not elapsed"
+        return "restart cooldown has not elapsed since the last confirmed restart"
     return None
 
 
 def _event(event_type: str, **fields) -> dict:
     return build_event(source="policy_enforcement", event_type=event_type, actor="policy_enforcement",
                        actor_provenance="service_self", action=ACTION, **fields)
-
-
-OUTCOME_DECISION = {"EXECUTED": "executed", "DENIED": "denied", "REJECTED": "rejected", "UNKNOWN": "unknown"}
 
 
 def _deny(reason: str, message: str) -> tuple[int, dict, str, str]:
@@ -185,18 +271,21 @@ def authorize_restart(payload: dict, deps: RestartDeps) -> tuple[int, dict, str,
     if not deps.verifier.verify(receipt2, expected):
         return _deny("audit_ack_missing", "ACK #2 (approval_consumed) could not be verified; restart not attempted")
 
+    # Step 6. The attempt is written before the forward. It stays open (UNKNOWN) unless the Backend's answer
+    # is recorded below. An exception from forward() leaves it open, which blocks restarts until reconciled.
     attempt_id = uuid.uuid4().hex
     deps.state.record_restart_started(attempt_id, call_id, SERVICE_NAME, _iso(now))
     fwd_status, envelope = deps.forward(ACTION, args)
-    outcome = deps.classify(fwd_status, envelope)
-    deps.state.record_restart_outcome(attempt_id, outcome)
+    outcome, completed = restart_outcome(fwd_status, envelope)
+    if outcome != UNKNOWN:  # UNKNOWN is never written; the open row already means UNKNOWN
+        deps.state.record_restart_outcome(attempt_id, outcome, completed)
     try:  # observed outcome; best effort, never changes the answer and is never retried
         deps.audit.ack(_event("policy_restart_outcome_observed", severity="info", incident_id=incident_id,
                               decision=OUTCOME_DECISION[outcome],
-                              reason_code=f"restart_{outcome.lower()}", correlation_id=call_id,
+                              reason_code=RESTART_REASON[outcome], correlation_id=call_id,
                               occurred_at_utc=_iso(deps.clock()),
                               metadata={"approval_id": approval_id, "action_binding": binding}))
     except EventError:
         pass
     return (fwd_status, envelope if isinstance(envelope, dict) else {"ok": False}, "allow",
-            f"restart_{outcome.lower()}")
+            RESTART_REASON[outcome])

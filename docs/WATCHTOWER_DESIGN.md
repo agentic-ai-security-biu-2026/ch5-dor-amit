@@ -296,14 +296,14 @@ For `restart_service`, Policy Enforcement must perform deterministic checks agai
 
 1. The requested target is exactly `payment-worker`.
 2. The `incident_id` exists in trusted investigation state and is bound to the current request; an LLM-supplied replacement is not accepted.
-3. A required diagnostic (initially `health_check`, plus any scenario-specific diagnostic defined by policy) has completed successfully for this incident and its result is available from trusted tool/audit state. A model-generated claim that a diagnostic occurred is insufficient.
+3. A valid outage diagnostic — `health_check` returning `status = critical` with `service_status = down` for this incident and service, stamped by the Tool Backend (`generated_at_utc`) and no older than the proposed 10-minute maximum age — is recorded by Policy from trusted tool output. A model-generated claim that a diagnostic occurred is insufficient. See IMPLEMENTATION_PLAN Phase 4.
 4. An authenticated On-call Engineer has explicitly approved this exact action for this exact incident and service.
 5. The approval token is valid, unexpired, not revoked, and bound to the approver, incident, service, and `restart_service` action.
 6. The approval is consumed atomically and can be used only once; concurrent replay must fail.
-7. The configured restart cooldown has elapsed since the last confirmed restart for the service.
+7. The proposed 30-minute restart cooldown has elapsed since the Backend-confirmed completion of the last successful restart for the service. Attempts, denials and confirmed failures do not start it. An UNKNOWN outcome blocks all restarts until explicit reconciliation; the timer does not clear it.
 8. A durable Audit acknowledgment for the restart authorization/attempt event has been received before the backend executes the restart.
 
-The precise diagnostic prerequisites, cooldown duration, token lifetime, and trusted-state lookup mechanism remain **Proposed / To Verify**. They must be explicit deterministic rules, not semantic judgments delegated to the LLM. If a required fact cannot be verified, Policy Enforcement denies the restart.
+The diagnostic prerequisites and cooldown are agreed as **proposed MVP defaults** (10 minutes and 30 minutes), not frozen. Token lifetime and the trusted-state lookup mechanism remain **Proposed / To Verify**. They must be explicit deterministic rules, not semantic judgments delegated to the LLM. If a required fact cannot be verified, Policy Enforcement denies the restart.
 
 Human approval remains part of Layer 3 for the MVP. It is not counted as a separate sixth layer because it shares the Tool Execution Policy enforcement path. A separate Human Approval layer could be considered only if it has a genuinely independent enforcement point and its own independence probe; it is not an MVP commitment.
 

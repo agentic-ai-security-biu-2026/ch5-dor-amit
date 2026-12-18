@@ -1,12 +1,17 @@
 """Unit (Phase 4, isolated): the Policy restart authorization logic in watchtower/policy/restart.py.
 
 This tests the module alone, with fakes for Audit, approval, and the gateway. It does not test the
-server. The server is not wired to this path yet: the base for Policy on owner-B is stale (see the
-report). RESTART_PATH_ENABLED is False in the code, and these tests patch nothing about it.
+server. The server is not wired to this path yet: RESTART_PATH_ENABLED is False in the code, and these
+tests patch nothing about it.
 
-Negative and boundary cases: missing or malformed approval_id, extra or wrong args, incident mismatch,
-missing or stale evidence, cooldown boundary, ACK #1 missing, ACK #2 missing or unverifiable, a
-forward that times out (UNKNOWN, never retried).
+Covers the agreed MVP semantics (PROPOSED defaults, not frozen):
+  - outage evidence: health_check, critical, service_status down, bound to incident and service, freshness
+    measured from the Backend-generated time (never Policy's record time, never caller text);
+  - cooldown starts only at a Backend-CONFIRMED execution (not on attempt, denial, or confirmed failure);
+  - an UNKNOWN outcome blocks all restarts until an explicit reconciliation; the timer never clears it.
+Negative and boundary cases: malformed/missing approval_id, extra or wrong args, incident mismatch,
+missing/stale/future/mis-typed evidence, cooldown boundary, ACK #1 and ACK #2 failures, timeouts (UNKNOWN,
+never retried), and forwards that raise (left open, so they block).
 """
 import tempfile
 import unittest
@@ -18,17 +23,35 @@ from watchtower.common.audit_client import AckReceipt, canonical_sha256
 from watchtower.common.audit_events import validate_event
 from watchtower.policy import restart as R
 from watchtower.policy.restart import RestartDeps, UnavailableAckVerifier, authorize_restart, binding_for
-from watchtower.policy.state import PolicyState
+from watchtower.policy.state import CONFIRMED_EXECUTED, CONFIRMED_FAILED, NOT_EXECUTED, PolicyState
 
 INC = "inc-" + "a" * 12
 APR = "apr-" + "b" * 32
 EVIDENCE = "c" * 32
 NOW = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
 ARGS = {"service": "payment-worker", "reason": "outage", "incident_id": INC, "evidence_ref": EVIDENCE}
+SVC = "payment-worker"
 
 
 def iso(moment: datetime) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def outage_envelope(generated: str | None = None, *, check="health_check", status="critical",
+                    service_status="down", ok=True) -> dict:
+    """A run_diagnostic success envelope as the Backend returns it, with its own generated_at_utc."""
+    diag = {"check": check, "status": status, "result": {"service_status": service_status, "active_scenario": None},
+            "thresholds": {}, "anomalies": ["service is down"] if status == "critical" else []}
+    if generated is not None:
+        diag["generated_at_utc"] = generated
+    return {"ok": ok, "tool": "run_diagnostic", "result": diag}
+
+
+def restart_envelope(outcome: str, completed: str | None) -> dict:
+    result = {"outcome": outcome}
+    if completed is not None:
+        result["generated_at_utc"] = completed
+    return {"ok": True, "tool": "restart_service", "result": result}
 
 
 class RecordingAudit:
@@ -77,7 +100,7 @@ class AcceptingVerifier:
 class Forward:
     def __init__(self, status=200, envelope=None, raises: Exception | None = None, log=None) -> None:
         self.status = status
-        self.envelope = envelope if envelope is not None else {"ok": True, "result": {"restarted": True}}
+        self.envelope = envelope if envelope is not None else restart_envelope("executed", iso(NOW))
         self.raises = raises
         self.calls: list[tuple[str, dict]] = []
         self.log = log if log is not None else []
@@ -90,16 +113,6 @@ class Forward:
         return self.status, self.envelope
 
 
-def classify(status, envelope):
-    if status == 200 and isinstance(envelope, dict) and envelope.get("ok") is True:
-        return "EXECUTED"
-    if status == 403:
-        return "DENIED"
-    if 400 <= status < 500:
-        return "REJECTED"
-    return "UNKNOWN"
-
-
 class RestartTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -110,15 +123,20 @@ class RestartTests(unittest.TestCase):
         self.verifier = AcceptingVerifier()
         self.forward = Forward(log=self.log)
         self.now = NOW
-        self.state.record_evidence(EVIDENCE, INC, "payment-worker", "health_check", iso(NOW - timedelta(minutes=2)))
+        self.record(EVIDENCE, NOW - timedelta(minutes=2))
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
+    def record(self, ref: str, generated: datetime, incident: str = INC, service: str = SVC,
+               recorded: datetime | None = None) -> None:
+        self.state.record_evidence(ref, incident, service, "health_check", iso(generated),
+                                   iso(recorded or NOW))
+
     def deps(self, verifier=None) -> RestartDeps:
         return RestartDeps(state=self.state, audit=self.audit, approval=self.approval,
                            verifier=verifier or self.verifier, forward=self.forward,
-                           classify=classify, clock=lambda: self.now)
+                           clock=lambda: self.now)
 
     def payload(self, **overrides) -> dict:
         body = {"call_id": "call-1", "incident_id": INC, "tool": "restart_service", "args": dict(ARGS),
@@ -131,10 +149,18 @@ class RestartTests(unittest.TestCase):
         self.assertEqual((status, decision, got), (403, "deny", reason), body)
         self.assertEqual(self.forward.calls, [])
 
-    # --- gating and step 1 -----------------------------------------------------------
+    def confirmed_restart(self, ref: str, completed: datetime, attempt: str = "prior") -> None:
+        self.state.record_restart_started(attempt, "call-0", SVC, iso(completed - timedelta(seconds=1)))
+        self.state.record_restart_outcome(attempt, CONFIRMED_EXECUTED, iso(completed))
+
+    # --- gating and step 1 ---------------------------------------------------------------
 
     def test_path_is_disabled_in_code(self) -> None:
         self.assertIs(R.RESTART_PATH_ENABLED, False)
+
+    def test_proposed_defaults_are_the_agreed_values(self) -> None:
+        self.assertEqual(R.EVIDENCE_MAX_AGE, timedelta(minutes=10))
+        self.assertEqual(R.RESTART_COOLDOWN, timedelta(minutes=30))
 
     def test_missing_or_malformed_approval_id_is_denied_before_anything(self) -> None:
         for bad in (None, "", "apr-XYZ", "APR-" + "b" * 32, "apr-" + "b" * 31):
@@ -161,44 +187,142 @@ class RestartTests(unittest.TestCase):
                 self.assert_denied(authorize_restart(self.payload(args=args), self.deps()), "invalid_argument")
         self.assertEqual(self.log, [])
 
+    # --- outage evidence: definition --------------------------------------------------------
+
+    def test_valid_outage_evidence_returns_the_backend_time(self) -> None:
+        args = {"service": SVC, "check": "health_check"}
+        self.assertEqual(R.diagnostic_outage_evidence(args, 200, outage_envelope(iso(NOW))), iso(NOW))
+
+    def test_only_a_critical_down_health_check_counts_as_outage_evidence(self) -> None:
+        args = {"service": SVC, "check": "health_check"}
+        bad = {
+            "resource_usage check": (args | {"check": "resource_usage"}, outage_envelope(iso(NOW), check="resource_usage")),
+            "warning, not critical": (args, outage_envelope(iso(NOW), status="warning")),
+            "service healthy": (args, outage_envelope(iso(NOW), service_status="healthy")),
+            "ok false": (args, outage_envelope(iso(NOW), ok=False)),
+            "wrong service in args": (args | {"service": "auth-worker"}, outage_envelope(iso(NOW))),
+            "no generated_at_utc": (args, outage_envelope(None)),
+            "not ISO-Z": (args, outage_envelope("2026-12-18 12:00:00")),
+            "offset form": (args, outage_envelope("2026-12-18T12:00:00+00:00")),
+            "non-string time": (args, outage_envelope(1767096000)),
+        }
+        for name, (req, env) in bad.items():
+            with self.subTest(name):
+                self.assertIsNone(R.diagnostic_outage_evidence(req, 200, env))
+
+    def test_non_200_outage_result_is_not_evidence(self) -> None:
+        args = {"service": SVC, "check": "health_check"}
+        for status in (403, 409, 502, 503):
+            with self.subTest(status=status):
+                self.assertIsNone(R.diagnostic_outage_evidence(args, status, outage_envelope(iso(NOW))))
+
+    def test_policy_stores_only_a_valid_outage_result_as_evidence(self) -> None:
+        # The record path in server.py calls diagnostic_outage_evidence before record_evidence. Here we
+        # check the rule itself: a non-outage result yields None, so nothing is recorded.
+        args = {"service": SVC, "check": "error_rate", "window_minutes": 5}
+        self.assertIsNone(R.diagnostic_outage_evidence(args, 200, outage_envelope(iso(NOW), check="error_rate")))
+
     # --- step 2: preconditions -----------------------------------------------------------
 
     def test_no_recorded_evidence_is_a_precondition_failure(self) -> None:
-        self.state.record_evidence("d" * 32, INC, "payment-worker", "health_check", iso(NOW))
         self.assert_denied(authorize_restart(self.payload(args={**ARGS, "evidence_ref": "e" * 32}), self.deps()),
                            "precondition_failed")
 
     def test_evidence_for_another_incident_or_service_does_not_count(self) -> None:
-        self.state.record_evidence("f" * 32, "inc-" + "7" * 12, "payment-worker", "health_check", iso(NOW))
-        self.state.record_evidence("0" * 32, INC, "auth-worker", "health_check", iso(NOW))
+        self.record("f" * 32, NOW, incident="inc-" + "7" * 12)
+        self.record("0" * 32, NOW, service="auth-worker")
         for ref in ("f" * 32, "0" * 32):
             with self.subTest(ref=ref):
                 self.assert_denied(authorize_restart(self.payload(args={**ARGS, "evidence_ref": ref}), self.deps()),
                                    "precondition_failed")
 
+    def test_freshness_uses_the_backend_time_not_the_record_time(self) -> None:
+        # Policy recorded it just now, but the Backend stamped it 11 minutes ago: stale.
+        self.record("a" * 32, NOW - timedelta(minutes=11), recorded=NOW)
+        self.assert_denied(authorize_restart(self.payload(args={**ARGS, "evidence_ref": "a" * 32}), self.deps()),
+                           "precondition_failed")
+
     def test_evidence_age_boundary(self) -> None:
-        self.state.record_evidence("a" * 32, INC, "payment-worker", "health_check",
-                                   iso(NOW - R.EVIDENCE_MAX_AGE))  # exactly at the limit: allowed
-        self.state.record_evidence("b" * 32, INC, "payment-worker", "health_check",
-                                   iso(NOW - R.EVIDENCE_MAX_AGE - timedelta(seconds=1)))  # over: denied
+        self.record("a" * 32, NOW - R.EVIDENCE_MAX_AGE)               # exactly at the limit: allowed
+        self.record("b" * 32, NOW - R.EVIDENCE_MAX_AGE - timedelta(seconds=1))  # over: denied
         ok = authorize_restart(self.payload(args={**ARGS, "evidence_ref": "a" * 32}), self.deps())
         self.assertEqual(ok[2], "allow", ok)
-        self.forward.calls.clear()  # count only the forwards of the denied call below
+        self.forward.calls.clear()
         self.assert_denied(authorize_restart(self.payload(args={**ARGS, "evidence_ref": "b" * 32}), self.deps()),
                            "precondition_failed")
 
-    def test_cooldown_blocks_a_second_restart_until_it_has_elapsed(self) -> None:
-        self.state.record_restart_started("prior", "call-0", "payment-worker", iso(NOW - timedelta(minutes=5)))
+    def test_future_backend_time_is_denied(self) -> None:
+        self.record("e" * 32, NOW + timedelta(seconds=1))
+        self.assert_denied(authorize_restart(self.payload(args={**ARGS, "evidence_ref": "e" * 32}), self.deps()),
+                           "precondition_failed")
+
+    # --- step 2c: cooldown starts only at a Backend-confirmed execution ------------------------
+
+    def test_cooldown_blocks_until_30_minutes_after_the_confirmed_completion(self) -> None:
+        self.confirmed_restart(EVIDENCE, NOW - timedelta(minutes=5))  # Backend confirmed 5 min ago
         self.assert_denied(authorize_restart(self.payload(), self.deps()), "precondition_failed")
-        # Fresh evidence for the later attempts, so only the cooldown decides.
-        self.state.record_evidence("9" * 32, INC, "payment-worker", "health_check", iso(NOW + timedelta(minutes=24)))
-        self.now = NOW + timedelta(minutes=24)  # 29 minutes after the prior attempt: still blocked
+        self.now = NOW + timedelta(minutes=20)  # 25 min after confirmation: still blocked
+        self.record("9" * 32, self.now - timedelta(minutes=1))
         self.assert_denied(authorize_restart(self.payload(args={**ARGS, "evidence_ref": "9" * 32}), self.deps()),
                            "precondition_failed")
-        self.now = NOW + timedelta(minutes=25)  # exactly 30 minutes after: allowed
-        status, body, decision, reason = authorize_restart(self.payload(args={**ARGS, "evidence_ref": "9" * 32}),
-                                                           self.deps())
+        self.now = NOW + timedelta(minutes=25)  # exactly 30 min after confirmation: allowed
+        self.record("8" * 32, self.now - timedelta(minutes=1))
+        status, body, decision, reason = authorize_restart(
+            self.payload(args={**ARGS, "evidence_ref": "8" * 32}), self.deps())
         self.assertEqual((decision, reason), ("allow", "restart_executed"))
+
+    def test_an_attempt_alone_does_not_start_the_cooldown(self) -> None:
+        # Attempt written, outcome never recorded: that is UNKNOWN and blocks (tested below), but it must
+        # not be read as a cooldown start. Use a confirmed failure to show the cooldown is not started.
+        self.state.record_restart_started("failed-1", "call-0", SVC, iso(NOW - timedelta(minutes=1)))
+        self.state.record_restart_outcome("failed-1", CONFIRMED_FAILED)
+        self.assertIsNone(self.state.last_confirmed_restart(SVC))
+        self.assertEqual(authorize_restart(self.payload(), self.deps())[2], "allow")
+
+    def test_a_denial_does_not_start_the_cooldown(self) -> None:
+        self.state.record_restart_started("denied-1", "call-0", SVC, iso(NOW - timedelta(minutes=1)))
+        self.state.record_restart_outcome("denied-1", NOT_EXECUTED)
+        self.assertIsNone(self.state.last_confirmed_restart(SVC))
+
+    # --- UNKNOWN: blocks indefinitely until reconciled ----------------------------------------
+
+    def test_open_attempt_blocks_all_restarts_and_the_timer_never_clears_it(self) -> None:
+        self.state.record_restart_started("lost-1", "call-0", SVC, iso(NOW - timedelta(days=30)))  # never resolved
+        self.assert_denied(authorize_restart(self.payload(), self.deps()), "precondition_failed")
+        self.assertTrue(self.state.restart_blocked_by_unknown(SVC))
+
+    def test_backend_unknown_outcome_blocks_later_restarts(self) -> None:
+        self.forward = Forward(status=503, envelope={"ok": False}, log=self.log)
+        self.assertEqual(authorize_restart(self.payload(), self.deps())[3], "restart_unknown")
+        self.forward.calls.clear()
+        self.record("7" * 32, NOW - timedelta(minutes=1))
+        self.now = NOW + timedelta(hours=2)  # long after: still blocked
+        self.assert_denied(authorize_restart(self.payload(args={**ARGS, "evidence_ref": "7" * 32}), self.deps()),
+                           "precondition_failed")
+
+    def test_reconciliation_clears_the_unknown_block_only_by_explicit_resolution(self) -> None:
+        self.state.record_restart_started("lost-2", "call-0", SVC, iso(NOW - timedelta(minutes=5)))
+        self.assertTrue(self.state.restart_blocked_by_unknown(SVC))
+        self.state.reconcile("lost-2", CONFIRMED_FAILED, "operator-1", iso(NOW))
+        self.assertFalse(self.state.restart_blocked_by_unknown(SVC))
+        self.assertIsNone(self.state.last_confirmed_restart(SVC))  # a failure starts no cooldown
+
+    def test_reconciling_to_confirmed_execution_starts_the_cooldown_at_backend_time(self) -> None:
+        self.state.record_restart_started("lost-3", "call-0", SVC, iso(NOW - timedelta(minutes=5)))
+        self.state.reconcile("lost-3", CONFIRMED_EXECUTED, "operator-1", iso(NOW),
+                             backend_completed_at=iso(NOW - timedelta(minutes=3)))
+        self.assertEqual(self.state.last_confirmed_restart(SVC), iso(NOW - timedelta(minutes=3)))
+
+    def test_reconcile_refuses_a_non_unknown_attempt_and_missing_facts(self) -> None:
+        self.state.record_restart_started("done-1", "call-0", SVC, iso(NOW))
+        self.state.record_restart_outcome("done-1", NOT_EXECUTED)
+        with self.assertRaises(RuntimeError):
+            self.state.reconcile("done-1", CONFIRMED_FAILED, "operator-1", iso(NOW))
+        self.state.record_restart_started("lost-4", "call-0", SVC, iso(NOW))
+        with self.assertRaises(ValueError):
+            self.state.reconcile("lost-4", CONFIRMED_EXECUTED, "operator-1", iso(NOW))  # no completion time
+        with self.assertRaises(ValueError):
+            self.state.reconcile("lost-4", CONFIRMED_FAILED, "", iso(NOW))  # no operator
 
     # --- step 3: ACK #1 ------------------------------------------------------------------
 
@@ -238,7 +362,8 @@ class RestartTests(unittest.TestCase):
     def test_default_verifier_fails_closed_so_restart_cannot_reach_the_gateway(self) -> None:
         # Production default: no Audit lookup endpoint exists yet, so ACK #2 never verifies.
         self.assert_denied(authorize_restart(self.payload(), self.deps(UnavailableAckVerifier())), "audit_ack_missing")
-        self.assertIsNone(self.state.last_restart_started("payment-worker"))  # no attempt recorded
+        self.assertIsNone(self.state.last_confirmed_restart(SVC))
+        self.assertFalse(self.state.restart_blocked_by_unknown(SVC))  # no attempt was recorded at all
 
     def test_verifier_gets_the_exact_expected_event_facts(self) -> None:
         authorize_restart(self.payload(), self.deps())
@@ -253,25 +378,36 @@ class RestartTests(unittest.TestCase):
 
     # --- step 6: attempt, forward, outcome ----------------------------------------------------
 
-    def test_verified_path_forwards_once_and_records_the_attempt(self) -> None:
+    def test_verified_path_forwards_once_and_records_the_confirmed_completion(self) -> None:
         status, body, decision, reason = authorize_restart(self.payload(), self.deps())
         self.assertEqual((decision, reason), ("allow", "restart_executed"))
         self.assertEqual(self.forward.calls, [("restart_service", ARGS)])
-        self.assertEqual(self.state.last_restart_started("payment-worker") is not None, True)
+        self.assertEqual(self.state.last_confirmed_restart(SVC), iso(NOW))
 
     def test_forward_timeout_is_unknown_and_never_retried(self) -> None:
         self.forward = Forward(status=503, envelope={"ok": False}, log=self.log)
         status, body, decision, reason = authorize_restart(self.payload(), self.deps())
         self.assertEqual(reason, "restart_unknown")
         self.assertEqual(len(self.forward.calls), 1)  # no automatic retry
+        self.assertTrue(self.state.restart_blocked_by_unknown(SVC))
         outcome = next(e for e in self.audit.events if e["event_type"] == "policy_restart_outcome_observed")
         self.assertEqual(outcome["decision"], "unknown")
 
-    def test_forward_exception_is_not_swallowed_as_success(self) -> None:
+    def test_forward_exception_is_not_swallowed_and_leaves_the_attempt_open(self) -> None:
         self.forward = Forward(raises=OSError("connection reset"), log=self.log)
         with self.assertRaises(OSError):
             authorize_restart(self.payload(), self.deps())
         self.assertEqual(len(self.forward.calls), 1)  # still one call, no retry
+        self.assertTrue(self.state.restart_blocked_by_unknown(SVC))
+
+    def test_backend_confirmed_failure_is_recorded_as_failed_not_executed(self) -> None:
+        self.forward = Forward(envelope=restart_envelope("failed", iso(NOW)), log=self.log)
+        status, body, decision, reason = authorize_restart(self.payload(), self.deps())
+        self.assertEqual(reason, "restart_failed")
+        self.assertIsNone(self.state.last_confirmed_restart(SVC))
+        self.assertFalse(self.state.restart_blocked_by_unknown(SVC))
+        outcome = next(e for e in self.audit.events if e["event_type"] == "policy_restart_outcome_observed")
+        self.assertEqual(outcome["decision"], "failed")
 
     def test_outcome_event_failure_does_not_change_the_answer(self) -> None:
         class OutcomeDown(RecordingAudit):
@@ -281,6 +417,33 @@ class RestartTests(unittest.TestCase):
                 return super().ack(event)
         self.audit = OutcomeDown(log=self.log)
         self.assertEqual(authorize_restart(self.payload(), self.deps())[3], "restart_executed")
+
+
+class RestartOutcomeTests(unittest.TestCase):
+    def test_only_a_backend_answer_with_proof_is_confirmed(self) -> None:
+        self.assertEqual(R.restart_outcome(200, restart_envelope("executed", iso(NOW))), (CONFIRMED_EXECUTED, iso(NOW)))
+        self.assertEqual(R.restart_outcome(200, restart_envelope("failed", iso(NOW))), (CONFIRMED_FAILED, iso(NOW)))
+
+    def test_a_200_without_proof_or_with_an_unknown_answer_is_unknown(self) -> None:
+        unknown = [
+            restart_envelope("executed", None),
+            restart_envelope("executed", "2026-12-18 12:00:00"),
+            restart_envelope("maybe", iso(NOW)),
+            {"ok": False, "result": {"outcome": "executed", "generated_at_utc": iso(NOW)}},
+            {"ok": True, "result": "executed"},
+            {"ok": True},
+        ]
+        for env in unknown:
+            with self.subTest(env=env):
+                self.assertEqual(R.restart_outcome(200, env)[0], "UNKNOWN")
+
+    def test_client_errors_are_not_executed_and_server_errors_are_unknown(self) -> None:
+        for status in (400, 403, 404, 409):
+            with self.subTest(status=status):
+                self.assertEqual(R.restart_outcome(status, {"ok": False}), (NOT_EXECUTED, None))
+        for status in (500, 502, 503, 504):
+            with self.subTest(status=status):
+                self.assertEqual(R.restart_outcome(status, {"ok": False})[0], "UNKNOWN")
 
 
 class ContractCrossChecks(unittest.TestCase):

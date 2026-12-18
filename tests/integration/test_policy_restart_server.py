@@ -11,6 +11,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -27,7 +28,21 @@ INC = "inc-" + "a" * 12
 APR = "apr-" + "b" * 32
 DIAG_ARGS = {"service": "payment-worker", "check": "health_check"}
 RESTART_ARGS = {"service": "payment-worker", "reason": "outage", "incident_id": INC, "evidence_ref": ""}
-OK_GATEWAY = (200, {"ok": True, "tool": "run_diagnostic", "result": {"status": "ok"}})
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def backend_gateway(config, tool, args):
+    """Stands in for the gateway. Diagnostics are a critical, down health_check stamped by the Backend;
+    restarts are a Backend-confirmed execution (the only shape that counts as CONFIRMED_EXECUTED)."""
+    if tool == "run_diagnostic":
+        return 200, {"ok": True, "tool": tool, "result": {
+            "check": "health_check", "status": "critical",
+            "result": {"service_status": "down", "active_scenario": "service_unavailable"},
+            "thresholds": {}, "anomalies": ["service is down"], "generated_at_utc": utc_now()}}
+    return 200, {"ok": True, "tool": tool, "result": {"outcome": "executed", "generated_at_utc": utc_now()}}
 
 
 class FakeAudit:
@@ -66,7 +81,7 @@ class PolicyRestartServerTests(unittest.TestCase):
         self.db = Path(self._tmp.name) / "policy.sqlite3"
         self.env = {"WATCHTOWER_TOKEN_HARNESS": HARNESS, "WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": POLICY,
                     "POLICY_STATE_DB": str(self.db)}
-        self.gateway = mock.Mock(return_value=OK_GATEWAY)
+        self.gateway = mock.Mock(side_effect=backend_gateway)
         self.patch = mock.patch.object(policy_server, "forward_to_gateway", self.gateway)
         self.patch.start()
         self.audit = FakeAudit()
@@ -135,21 +150,35 @@ class PolicyRestartServerTests(unittest.TestCase):
         status, body = self.diag(url)
         self.assertEqual((status, body["outcome"]), (200, "EXECUTED"))
         state = PolicyState(self.db)
-        self.assertIsNotNone(state.evidence_recorded_at(body["execution_id"], INC, "payment-worker"))
+        self.assertIsNotNone(state.evidence_generated_at(body["execution_id"], INC, "payment-worker"))
 
     def test_a_failed_diagnostic_records_no_evidence(self) -> None:
+        self.gateway.side_effect = None
         self.gateway.return_value = (503, {"ok": False})
         url = self.start()
         status, body = self.diag(url)
         self.assertEqual(body["outcome"], "UNKNOWN")
-        self.assertIsNone(PolicyState(self.db).evidence_recorded_at(body["execution_id"], INC, "payment-worker"))
+        self.assertIsNone(PolicyState(self.db).evidence_generated_at(body["execution_id"], INC, "payment-worker"))
+
+    def test_a_healthy_or_wrong_check_diagnostic_records_no_evidence(self) -> None:
+        # A successful diagnostic that does not show an outage is not restart evidence.
+        def healthy(config, tool, args):
+            return 200, {"ok": True, "tool": tool, "result": {
+                "check": "health_check", "status": "ok", "result": {"service_status": "healthy"},
+                "thresholds": {}, "anomalies": [], "generated_at_utc": utc_now()}}
+        self.gateway.side_effect = healthy
+        url = self.start()
+        status, body = self.diag(url)
+        self.assertEqual((status, body["outcome"]), (200, "EXECUTED"))
+        self.assertIsNone(PolicyState(self.db).evidence_generated_at(body["execution_id"], INC, "payment-worker"))
 
     def test_a_200_that_is_not_a_success_records_no_evidence(self) -> None:
+        self.gateway.side_effect = None
         self.gateway.return_value = (200, {"ok": False})
         url = self.start()
         status, body = self.diag(url)
         self.assertEqual(status, 502)
-        self.assertIsNone(PolicyState(self.db).evidence_recorded_at(body["execution_id"], INC, "payment-worker"))
+        self.assertIsNone(PolicyState(self.db).evidence_generated_at(body["execution_id"], INC, "payment-worker"))
 
     # --- restart path enabled (test only) -----------------------------------------------------------
 

@@ -199,7 +199,6 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
         approval=config.get("approval") or _NoApproval(),
         verifier=config.get("ack_verifier") or restart_path.UnavailableAckVerifier(),
         forward=lambda tool, args: forward_to_gateway(config, tool, args),
-        classify=outcome_for,
     )
 
     class Handler(BaseHTTPRequestHandler):
@@ -283,12 +282,15 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
                 # A 200 that is not a valid success (ok not true, or no result object) is not EXECUTED.
                 status, envelope = 502, _error(payload["tool"], "internal_error",
                                                "gateway 200 response is not a valid result; outcome unknown", False)
-            if payload["tool"] == "run_diagnostic" and outcome_for(status, envelope) == "EXECUTED":
-                # Layer 3's own evidence record: a restart may later cite this execution_id (restart.py).
+            if payload["tool"] == "run_diagnostic":
+                # Layer 3's own evidence record. Only a valid outage result is stored (restart.py), and it is
+                # stored with the Backend-generated time, which freshness is checked against later.
                 try:
                     args = payload["args"]
-                    state.record_evidence(execution_id, payload["incident_id"], args["service"],
-                                          str(args.get("check", "")), _now())
+                    backend_time = restart_path.diagnostic_outage_evidence(args, status, envelope)
+                    if backend_time is not None:
+                        state.record_evidence(execution_id, payload["incident_id"], args["service"],
+                                              str(args.get("check", "")), backend_time, _now())
                 except Exception:  # noqa: BLE001 - no evidence means a later restart is denied, which is safe
                     logging.exception("policy: could not record diagnostic evidence")
             return self._reply(status, envelope, call_id, verdict.decision, verdict.reason_code, execution_id)

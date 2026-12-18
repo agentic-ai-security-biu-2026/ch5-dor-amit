@@ -1,10 +1,20 @@
 """Policy Enforcement's own durable state (SQLite, stdlib only). Owner B.
 
-Two facts Layer 3 needs for restart preconditions, both recorded by Policy itself, never by the LLM:
-  diagnostic_evidence  execution_id of each run_diagnostic that Policy saw succeed (outcome EXECUTED),
-                       with its incident and service. A restart may cite only one of these.
-  restart_attempts     each restart that Policy forwarded, written BEFORE the forward, so the cooldown
-                       still holds after a crash. The outcome is filled in afterwards (may stay unknown).
+Facts Layer 3 needs for restart preconditions, recorded by Policy itself, never by the LLM:
+  diagnostic_evidence  one row per run_diagnostic that qualifies as outage evidence (restart.py). It
+                       stores the Backend-generated timestamp, which freshness is checked against.
+  restart_attempts     each restart that Policy forwarded. The row is written BEFORE the forward, so a
+                       crash mid-forward leaves it open. An open row (outcome NULL) counts as UNKNOWN.
+                       The outcome is filled in afterwards, from the Backend's answer only.
+
+Blocking and cooldown rules (proposed MVP defaults; restart.py holds the values):
+  - Only a CONFIRMED_EXECUTED outcome starts the cooldown, anchored to the Backend's completion time.
+    Attempts, denials, and confirmed failures do not start it.
+  - An UNKNOWN effective outcome blocks every restart of the service until reconcile() records a verified
+    resolution. The cooldown timer never clears it.
+
+Schema changes apply to new databases only. The runtime database is gitignored, so an operator must
+delete an older one. A stale schema fails the insert, and that is a deny, not a silent allow.
 
 The database lives under watchtower/policy/runtime/ (gitignored). Its path comes from POLICY_STATE_DB.
 A database that cannot be opened stops the service at startup (fail closed).
@@ -17,22 +27,40 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
+CONFIRMED_EXECUTED = "CONFIRMED_EXECUTED"   # Backend reported the restart executed (completion time known)
+CONFIRMED_FAILED = "CONFIRMED_FAILED"       # Backend reported the restart failed before effect
+NOT_EXECUTED = "NOT_EXECUTED"               # refused before the Backend acted (4xx)
+UNKNOWN = "UNKNOWN"                         # never written by the code path; an open row is UNKNOWN
+OUTCOMES = frozenset({CONFIRMED_EXECUTED, CONFIRMED_FAILED, NOT_EXECUTED})
+RESOLUTIONS = OUTCOMES  # a reconciliation may only resolve to a verified, non-unknown outcome
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS diagnostic_evidence (
-    execution_id  TEXT PRIMARY KEY,
-    incident_id   TEXT NOT NULL,
-    service       TEXT NOT NULL,
-    check_name    TEXT NOT NULL,
-    recorded_at   TEXT NOT NULL
+    execution_id         TEXT PRIMARY KEY,
+    incident_id          TEXT NOT NULL,
+    service              TEXT NOT NULL,
+    check_name           TEXT NOT NULL,
+    backend_generated_at TEXT NOT NULL,
+    recorded_at          TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS restart_attempts (
-    attempt_id  TEXT PRIMARY KEY,
-    call_id     TEXT NOT NULL,
-    service     TEXT NOT NULL,
-    started_at  TEXT NOT NULL,
-    outcome     TEXT
+    attempt_id           TEXT PRIMARY KEY,
+    call_id              TEXT NOT NULL,
+    service              TEXT NOT NULL,
+    started_at           TEXT NOT NULL,
+    outcome              TEXT CHECK (outcome IS NULL OR outcome IN ('CONFIRMED_EXECUTED', 'CONFIRMED_FAILED', 'NOT_EXECUTED')),
+    backend_completed_at TEXT,
+    resolved_outcome     TEXT CHECK (resolved_outcome IS NULL OR resolved_outcome IN ('CONFIRMED_EXECUTED', 'CONFIRMED_FAILED', 'NOT_EXECUTED')),
+    resolved_completed_at TEXT,
+    resolved_by          TEXT,
+    resolved_at          TEXT
 );
 """
+
+# The effective outcome of an attempt: a reconciliation, if any, overrides the recorded outcome.
+# A NULL result (open or lost attempt) is UNKNOWN.
+_EFFECTIVE = "COALESCE(resolved_outcome, outcome, 'UNKNOWN')"
+_EFFECTIVE_COMPLETED = "COALESCE(resolved_completed_at, backend_completed_at)"
 
 
 class PolicyState:
@@ -63,40 +91,87 @@ class PolicyState:
         finally:
             con.close()
 
-    def record_evidence(self, execution_id: str, incident_id: str, service: str, check: str, now: str) -> None:
-        with self.write() as con:
-            con.execute("INSERT OR IGNORE INTO diagnostic_evidence VALUES (?, ?, ?, ?, ?)",
-                        (execution_id, incident_id, service, check, now))
+    # --- diagnostic evidence -------------------------------------------------------------
 
-    def evidence_recorded_at(self, execution_id: str, incident_id: str, service: str) -> str | None:
-        """Timestamp of a matching diagnostic, or None. Matches on all three fields, never on one alone."""
+    def record_evidence(self, execution_id: str, incident_id: str, service: str, check: str,
+                        backend_generated_at: str, recorded_at: str) -> None:
+        with self.write() as con:
+            con.execute("INSERT OR IGNORE INTO diagnostic_evidence VALUES (?, ?, ?, ?, ?, ?)",
+                        (execution_id, incident_id, service, check, backend_generated_at, recorded_at))
+
+    def evidence_generated_at(self, execution_id: str, incident_id: str, service: str) -> str | None:
+        """Backend-generated time of a matching outage diagnostic, or None. Matches on all three fields."""
         con = self._connect()
         try:
             row = con.execute(
-                "SELECT recorded_at FROM diagnostic_evidence WHERE execution_id = ? AND incident_id = ? AND service = ?",
+                "SELECT backend_generated_at FROM diagnostic_evidence "
+                "WHERE execution_id = ? AND incident_id = ? AND service = ?",
                 (execution_id, incident_id, service)).fetchone()
         finally:
             con.close()
-        return None if row is None else row["recorded_at"]
+        return None if row is None else row["backend_generated_at"]
 
-    def last_restart_started(self, service: str) -> str | None:
-        con = self._connect()
-        try:
-            row = con.execute("SELECT MAX(started_at) AS last FROM restart_attempts WHERE service = ?",
-                              (service,)).fetchone()
-        finally:
-            con.close()
-        return row["last"]
+    # --- restart attempts ----------------------------------------------------------------
 
     def record_restart_started(self, attempt_id: str, call_id: str, service: str, now: str) -> None:
         with self.write() as con:
             con.execute("INSERT INTO restart_attempts (attempt_id, call_id, service, started_at, outcome) "
                         "VALUES (?, ?, ?, ?, NULL)", (attempt_id, call_id, service, now))
 
-    def record_restart_outcome(self, attempt_id: str, outcome: str) -> None:
+    def record_restart_outcome(self, attempt_id: str, outcome: str, backend_completed_at: str | None = None) -> None:
+        """Record the observed outcome. UNKNOWN is never written: an attempt without an outcome stays open."""
+        if outcome not in OUTCOMES:
+            raise ValueError("outcome must be CONFIRMED_EXECUTED, CONFIRMED_FAILED or NOT_EXECUTED")
+        if outcome == CONFIRMED_EXECUTED and backend_completed_at is None:
+            raise ValueError("a confirmed execution needs the Backend completion time")
         with self.write() as con:
-            con.execute("UPDATE restart_attempts SET outcome = ? WHERE attempt_id = ? AND outcome IS NULL",
-                        (outcome, attempt_id))
+            cur = con.execute("UPDATE restart_attempts SET outcome = ?, backend_completed_at = ? "
+                              "WHERE attempt_id = ? AND outcome IS NULL",
+                              (outcome, backend_completed_at, attempt_id))
+            if cur.rowcount != 1:
+                raise RuntimeError("no open restart attempt with this attempt_id")
+
+    def restart_blocked_by_unknown(self, service: str) -> bool:
+        """True while any attempt for this service has an effective UNKNOWN outcome. No timer clears it."""
+        con = self._connect()
+        try:
+            row = con.execute(f"SELECT 1 FROM restart_attempts WHERE service = ? AND {_EFFECTIVE} = 'UNKNOWN' LIMIT 1",
+                              (service,)).fetchone()
+        finally:
+            con.close()
+        return row is not None
+
+    def last_confirmed_restart(self, service: str) -> str | None:
+        """Backend completion time of the latest CONFIRMED_EXECUTED attempt for this service, or None."""
+        con = self._connect()
+        try:
+            row = con.execute(f"SELECT MAX({_EFFECTIVE_COMPLETED}) AS last FROM restart_attempts "
+                              f"WHERE service = ? AND {_EFFECTIVE} = 'CONFIRMED_EXECUTED'",
+                              (service,)).fetchone()
+        finally:
+            con.close()
+        return row["last"]
+
+    def reconcile(self, attempt_id: str, resolution: str, operator: str, now: str,
+                  backend_completed_at: str | None = None) -> None:
+        """Manual reconciliation of an UNKNOWN attempt, after a read-only check of the Backend.
+
+        Operator-only: nothing in the request path calls this. It may only resolve an attempt whose effective
+        outcome is UNKNOWN. A CONFIRMED_EXECUTED resolution needs the Backend completion time.
+        """
+        if resolution not in RESOLUTIONS:
+            raise ValueError("resolution must be CONFIRMED_EXECUTED, CONFIRMED_FAILED or NOT_EXECUTED")
+        if not operator:
+            raise ValueError("an operator name is required")
+        if resolution == CONFIRMED_EXECUTED and backend_completed_at is None:
+            raise ValueError("a confirmed execution needs the Backend completion time")
+        with self.write() as con:
+            cur = con.execute(
+                f"UPDATE restart_attempts SET resolved_outcome = ?, resolved_completed_at = ?, resolved_by = ?, "
+                f"resolved_at = ? WHERE attempt_id = ? AND {_EFFECTIVE} = 'UNKNOWN'",
+                (resolution, backend_completed_at, operator, now, attempt_id))
+            if cur.rowcount != 1:
+                raise RuntimeError("attempt is not open as UNKNOWN; nothing reconciled")
 
 
 def parse_utc(value: str) -> datetime:

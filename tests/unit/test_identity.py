@@ -141,6 +141,41 @@ class ReceiverTableTests(unittest.TestCase):
             build_inbound("mcp_gateway", {}, identity_disabled=True)
 
 
+class TokenScopeTests(unittest.TestCase):
+    """Who may present each token (identity_contract.md, 'Token scope'). Checked against the real registry."""
+
+    def setUp(self) -> None:
+        self.env = {name: secrets.token_hex(32) for name in TOKEN_ENV.values()}
+        self.tool_backend_token = self.env["WATCHTOWER_TOKEN_TOOL_BACKEND"]
+        self.gateway_token = self.env["WATCHTOWER_TOKEN_MCP_GATEWAY"]
+
+    def table(self, receiver: str) -> dict:
+        inbound, _ = build_inbound(receiver, self.env, identity_disabled=False)
+        return dict(inbound.table)
+
+    def test_mcp_gateway_is_the_only_caller_tool_backend_accepts(self) -> None:
+        self.assertEqual(self.table("tool_backend"), {self.gateway_token: "mcp_gateway"})
+
+    def test_tool_backend_token_never_authorizes_a_call_to_tool_backend(self) -> None:
+        inbound, _ = build_inbound("tool_backend", self.env, identity_disabled=False)
+        self.assertIsNone(inbound.identify(f"Bearer {self.tool_backend_token}"))
+        self.assertEqual(inbound.identify(f"Bearer {self.gateway_token}"), "mcp_gateway")
+
+    def test_tool_backend_token_is_accepted_only_by_audit_service(self) -> None:
+        receivers = {receiver for receivers in CALL_EDGES.values() for receiver in receivers}
+        accepting = {r for r in receivers if self.tool_backend_token in self.table(r)}
+        self.assertEqual(accepting, {"audit_service"})
+        self.assertIn(self.tool_backend_token, self.table("audit_service"))
+
+    def test_tool_backend_token_is_outbound_only_from_tool_backend(self) -> None:
+        _, outbound = build_inbound("tool_backend", self.env, identity_disabled=False)
+        self.assertEqual(outbound, self.tool_backend_token)
+        for receiver in CALL_EDGES:
+            if receiver != "tool_backend":
+                _, other = build_inbound(receiver, self.env, identity_disabled=False)
+                self.assertNotEqual(other, self.tool_backend_token)
+
+
 class StartupToggleTests(unittest.TestCase):
     def gateway_env(self, **extra: str) -> dict:
         env = {"WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": A, "WATCHTOWER_TOKEN_MCP_GATEWAY": B}

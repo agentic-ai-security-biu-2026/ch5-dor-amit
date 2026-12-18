@@ -26,6 +26,37 @@ Layer 1 answers **who is calling** at a protected service boundary. It does not 
 
 `harness → audit_service` is **not** an edge yet (audit contract §3.2 lists harness events; open item for Owner A/B). `anonymous_test` is never a configured identity (no token, no edge); it exists only as the identity-disabled test result at a receiver.
 
+## Token scope (WATCHTOWER_TOKEN_TOOL_BACKEND and WATCHTOWER_TOKEN_MCP_GATEWAY)
+
+A token identifies its **own** caller at the receiver that accepts it. The two tokens below are easy to confuse, so the scope is stated exactly. Source of truth: `TOKEN_ENV`, `CALL_EDGES` and the per-receiver tables in `watchtower/identity/registry.py`. Test: `tests/unit/test_identity.py::TokenScopeTests`.
+
+- `WATCHTOWER_TOKEN_MCP_GATEWAY` is the **only** token `tool_backend` accepts. MCP Gateway is the sole authorized caller of Tool Backend. No other service, including Harness, Policy Enforcement and `audit_service`, may present it to Tool Backend.
+- `WATCHTOWER_TOKEN_TOOL_BACKEND` is **Tool Backend's own outbound token**, used only by `tool_backend` to call `audit_service`. It is accepted only by the `audit_service` receiver. It never authorizes a call **to** `tool_backend`. It is not presented or accepted by Harness, Policy Enforcement, MCP Gateway or Approval Interface.
+
+Correction to the wording proposed in review: `WATCHTOWER_TOKEN_TOOL_BACKEND` is not the token that scopes MCP Gateway as the caller. That role belongs to `WATCHTOWER_TOKEN_MCP_GATEWAY`, as the table below shows.
+
+Exact mapping (`CALL_EDGES`: caller → receivers):
+
+| Caller identity | Token env var (presented by caller) | Receivers it may call (`CALL_EDGES`) |
+|---|---|---|
+| `harness` | `WATCHTOWER_TOKEN_HARNESS` | `policy_enforcement` |
+| `policy_enforcement` | `WATCHTOWER_TOKEN_POLICY_ENFORCEMENT` | `mcp_gateway`, `approval_interface`, `audit_service` |
+| `mcp_gateway` | `WATCHTOWER_TOKEN_MCP_GATEWAY` | `tool_backend`, `audit_service` |
+| `tool_backend` | `WATCHTOWER_TOKEN_TOOL_BACKEND` | `audit_service` |
+| `oncall_engineer` | `WATCHTOWER_TOKEN_ONCALL_ENGINEER` | `approval_interface` |
+| `approval_interface` | `WATCHTOWER_TOKEN_APPROVAL_INTERFACE` | `audit_service` |
+
+Resulting inbound acceptance (`TOKEN_ENV` value → receiver that accepts it):
+
+- `WATCHTOWER_TOKEN_MCP_GATEWAY` → `tool_backend`, `audit_service`
+- `WATCHTOWER_TOKEN_TOOL_BACKEND` → `audit_service` only
+- `WATCHTOWER_TOKEN_POLICY_ENFORCEMENT` → `mcp_gateway`, `approval_interface`, `audit_service`
+- `WATCHTOWER_TOKEN_HARNESS` → `policy_enforcement`
+- `WATCHTOWER_TOKEN_ONCALL_ENGINEER` → `approval_interface`
+- `WATCHTOWER_TOKEN_APPROVAL_INTERFACE` → `audit_service`
+
+`harness → audit_service` is not an edge, so `WATCHTOWER_TOKEN_HARNESS` is not accepted by `audit_service`. Adding that edge is an open item (Audit contract review).
+
 ## Token format and convention
 
 - Token = `secrets.token_hex(32)`: **64 lowercase hexadecimal characters**, one per identity.

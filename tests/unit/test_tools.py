@@ -86,6 +86,13 @@ class ToolBackendTests(unittest.TestCase):
         self.assert_error(self.call("query_logs", {"service": "auth-worker"}), "wrong_service")
 
     # --- run_diagnostic ------------------------------------------------------------
+    def test_every_diagnostic_result_carries_a_backend_generated_timestamp(self) -> None:
+        import re
+        for check in ("health_check", "latency", "resource_usage", "error_rate"):
+            with self.subTest(check=check):
+                _, body = self.call("run_diagnostic", {"service": "payment-worker", "check": check})
+                self.assertRegex(body["result"]["generated_at_utc"], re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"))
+
     def test_health_check_ok_and_critical(self) -> None:
         _, body = self.call("run_diagnostic", {"service": "payment-worker", "check": "health_check"})
         self.assertEqual(body["result"]["status"], "ok")
