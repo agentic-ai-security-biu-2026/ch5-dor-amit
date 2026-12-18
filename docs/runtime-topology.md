@@ -1,0 +1,228 @@
+# Watchtower — Runtime Topology & Layer 4 Operations Guide
+
+**Status:** Verified Layer 4 (WP7) operational baseline (`feat/wp7-openshell-spike`)  
+**Owner:** Owner A (`infra/`, `compose.yaml`, `compose.layer4.yaml`, Layer 4) — integrates unmodified Owner B backend services (`compose.backend-dev.yaml`)  
+**Scope:** Synthetic Orbita Cloud `payment-worker` incident triage (read-only Wave 1 tool path; `restart_service` remains disabled until Wave 2 Approval & Layer 5 Audit ACK).
+
+---
+
+## A. Architecture Overview
+
+The finalized Watchtower Layer 4 runtime enforces a single mandatory mediation path for all tool execution:
+
+```text
+Harness (OpenShell sandbox, NETWORKS: none)
+  └──► OpenShell Supervisor (Layer 4 external network egress enforcement, OPA)
+         └──► TLS Sidecar (watchtower-policy-tls, unprivileged Nginx :8443, TLS 1.2/1.3)
+                └──► Policy Enforcement (watchtower-policy :8093, Layer 3)
+                       └──► MCP Gateway (watchtower-mcp-gateway :8091)
+                              └──► Tool Backend + Payment Worker Simulation (watchtower-tool-backend :8092)
+```
+
+### Component Responsibilities and Trust Boundaries
+
+- **Harness application controls (Layer 2 — Input Trust & Budgets):** Validates incoming alerts against `alert_contract.md`, binds an immutable canonical internal `incident_id`, frames untrusted operational data separately from system instructions, enforces iteration/tool-call/retry/timeout budgets, and blocks `restart_service` locally before Policy mediation.
+- **Layer 4 — OpenShell Network Egress Enforcement (`infra/egress/harness-policy.yaml`):** Enforced **outside** the Harness process by OpenShell Supervisor (OPA). Restricts outbound traffic solely to `/usr/local/bin/python3.13` connecting to `172.28.10.10:8443/32`. OpenShell's process-identity match and network allowlist together constitute **one** security layer (Layer 4) — they are not double-counted as two independent layers.
+- **TLS transport authentication (Harness ↔ TLS Sidecar):** End-to-end TLS 1.2/1.3 between Python's standard trust store (extended only with Watchtower's public Root CA `policy-ca.crt`) and the unprivileged Nginx TLS Sidecar (`IP:172.28.10.10` SAN). OpenShell uses `tls: skip` so TLS is relayed end-to-end without MITM interception; an untrusted server certificate is rejected by Python before any HTTP request or bearer token is transmitted.
+- **Layer 3 — Policy Enforcement (`watchtower-policy`):** Independent process validating caller identity (`harness`), closed tool allowlist (`query_logs`, `run_diagnostic`, `read_config`), argument schema, `payment-worker` scope, and strict `EXECUTED` outcome semantics.
+- **MCP Gateway (`watchtower-mcp-gateway`) & Tool Backend (`watchtower-tool-backend`):** Separate processes enforcing per-hop Layer 1 bearer tokens (`policy_enforcement` → `mcp_gateway` → `tool_backend`) and reading shared synthetic `SimulationState`.
+
+---
+
+## B. Service, Network, and Port Inventory
+
+### Services
+
+| Service / Component | Runtime / Compose File | Networks & Static IPs | Host Ports | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `openshell-init` | `compose.yaml` | `network_mode: none` | None | One-shot OpenShell mTLS/JWT cert generator; exits `0`. |
+| `openshell-gateway` | `compose.yaml` | `watchtower_default` | `127.0.0.1:8080`, `127.0.0.1:8081` | **Only** container with `/var/run/docker.sock` access; mounts `./infra/openshell/gateway.toml:ro`. |
+| OpenShell Supervisor | OpenShell Docker driver | `host` (Docker Desktop VM netns) | None | Per-sandbox enforcement proxy spawned by `openshell-gateway`; enforces `harness-policy.yaml`. |
+| Harness workload (`watchtower-harness`) | OpenShell sandbox (`watchtower-harness:layer4`) | `NETWORKS: none` | None | Runs as UID `1000:1000`; immutable `root:root` packages in `/usr/local/lib/python3.13/site-packages/watchtower`. |
+| `watchtower-harness-image` | `compose.layer4.yaml` | `network_mode: none` | None | Builds `watchtower-harness:layer4` and runs offline `--help` check; exits `0`. |
+| `watchtower-policy-tls-init` | `compose.layer4.yaml` | `network_mode: none` | None | One-shot leaf TLS key installer (`0440`/`0400`, UID/GID `101:101`); exits `0`. |
+| `watchtower-policy-tls` | `compose.layer4.yaml` | `wt_policy_ingress` (`172.28.10.10`), `wt_policy_link` (`172.28.11.2`) | None | Unprivileged Nginx (`101:101`, `read_only: true`, `cap_drop: [ALL]`), listens on `:8443`, proxies **only** `POST /tools/call` to `172.28.11.10:8093`. |
+| `watchtower-policy` | `compose.backend-dev.yaml` + `compose.layer4.yaml` | `wt_policy_link` (`172.28.11.10`), `wt_backend` (`172.28.12.10`) | None (`!reset []`) | Layer 3 Policy Enforcement on `:8093`; host port publication from `compose.backend-dev.yaml` is stripped by `compose.layer4.yaml`. |
+| `watchtower-mcp-gateway` | `compose.backend-dev.yaml` + `compose.layer4.yaml` | `wt_backend` (`172.28.12.20`) | None | Authenticated MCP Gateway on `:8091`. |
+| `watchtower-tool-backend` | `compose.backend-dev.yaml` + `compose.layer4.yaml` | `wt_backend` (`172.28.12.30`) | None | Tool Backend + Payment Worker Simulation on `:8092`; mounts `sim-state`. |
+| `watchtower-monitoring` | `compose.backend-dev.yaml` + `compose.layer4.yaml` | `wt_backend` (`172.28.12.40`) | None | Periodic detector reading shared `sim-state` + `monitor-runtime`. |
+
+- **Shared-lab compatibility:** Host port `8090` (used by the external Challenge #5 Echo stub) is intentionally left unallocated; the starter `../lab/mcp-gateway-stub` container was retired from `compose.yaml` because Watchtower runs its own authenticated `watchtower-mcp-gateway` (`:8091`).
+- **Why Harness has `NETWORKS: none`:** OpenShell attaches zero Docker bridge interfaces to the sandbox workload container; all socket operations are intercepted and mediated through the paired OpenShell Supervisor proxy over its internal control channel.
+- **Docker socket access:** Restricted strictly to the operator-controlled `openshell-gateway` container. Zero Watchtower application services and zero Harness sandboxes have Docker socket access.
+
+### Isolated Watchtower Networks
+
+| Network | CIDR | `internal` | Attached Services | Purpose |
+| :--- | :--- | :---: | :--- | :--- |
+| `wt_policy_ingress` | `172.28.10.0/24` | `true` | `watchtower-policy-tls` (`172.28.10.10`) | Dedicated HTTPS ingress target for OpenShell Supervisor; no default internet route. |
+| `wt_policy_link` | `172.28.11.0/24` | `true` | `watchtower-policy-tls` (`172.28.11.2`), `watchtower-policy` (`172.28.11.10`) | Point-to-point Sidecar → Policy link; isolates Sidecar from MCP Gateway and Tool Backend. |
+| `wt_backend` | `172.28.12.0/24` | `true` | `watchtower-policy` (`.10`), `watchtower-mcp-gateway` (`.20`), `watchtower-tool-backend` (`.30`), `watchtower-monitoring` (`.40`) | Internal backend mesh with Docker embedded DNS (`127.0.0.11`) and zero external NAT egress. |
+
+---
+
+## C. Compose Startup, Inspection, and Shutdown
+
+### Prerequisites
+1. Generate local Policy TLS certificates on the host:
+   ```bash
+   ./infra/scripts/gen_policy_tls_certs.sh
+   ```
+2. Provide distinct 64-hex Layer 1 tokens (`WATCHTOWER_TOKEN_HARNESS`, `WATCHTOWER_TOKEN_POLICY_ENFORCEMENT`, `WATCHTOWER_TOKEN_MCP_GATEWAY`, `WATCHTOWER_TOKEN_ONCALL_ENGINEER`) via local gitignored `.env` or an explicit `--env-file` (generated via `python3 -m watchtower.identity generate`).
+
+### Verified Multi-File Compose Commands
+
+- **Validate merged configuration (without printing secret values):**
+  ```bash
+  docker compose -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml config --no-interpolate
+  ```
+- **Build and start the Watchtower + OpenShell stack:**
+  ```bash
+  docker compose -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml up -d --build
+  ```
+- **Inspect service status and health:**
+  ```bash
+  docker compose -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml ps -a
+  curl -fsS http://127.0.0.1:8081/healthz
+  ```
+- **View correlated service logs:**
+  ```bash
+  docker compose -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml logs --no-color watchtower-policy-tls watchtower-policy watchtower-mcp-gateway watchtower-tool-backend
+  ```
+- **Stop the Watchtower project safely (delete active sandboxes first):**
+  ```bash
+  openshell --gateway-endpoint http://127.0.0.1:8080 sandbox delete watchtower-harness
+  docker compose -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml down
+  ```
+
+### Startup Dependency Order
+1. `openshell-init` (`service_completed_successfully`) → `openshell-gateway`
+2. `watchtower-tool-backend` (`service_healthy`) → `watchtower-mcp-gateway` (`service_healthy`) → `watchtower-policy` (`service_healthy`)
+3. `watchtower-tool-backend` (`service_healthy`) → `watchtower-monitoring`
+4. `watchtower-policy-tls-init` (`service_completed_successfully`) + `watchtower-policy` (`service_healthy`) → `watchtower-policy-tls` (`service_healthy`)
+5. `watchtower-harness-image` builds `watchtower-harness:layer4` offline, after which the operator creates the `watchtower-harness` OpenShell sandbox.
+
+---
+
+## D. Environment Configuration and Credential Boundaries
+
+| Variable | Where Configured | Purpose |
+| :--- | :--- | :--- |
+| `POLICY_URL` | Harness sandbox (`https://172.28.10.10:8443`) | HTTPS Policy TLS Sidecar endpoint (`HttpPolicyClient` enforces HTTPS for non-loopback/non-allowlisted hosts). |
+| `WATCHTOWER_TOKEN_HARNESS` | Operator env → Harness (`--env-from`) & `watchtower-policy` | Layer 1 bearer token authenticating Harness to Policy Enforcement. Never passed on CLI argv or logged. |
+| `WATCHTOWER_TOKEN_POLICY_ENFORCEMENT` | `watchtower-policy` & `watchtower-mcp-gateway` | Layer 1 bearer token for Policy → MCP Gateway. |
+| `WATCHTOWER_TOKEN_MCP_GATEWAY` | `watchtower-mcp-gateway` & `watchtower-tool-backend` | Layer 1 bearer token for MCP Gateway → Tool Backend. |
+| `DOCKER_SOCKET` | Operator `.env` / Compose env (default `/var/run/docker.sock`) | Mounted solely into `openshell-gateway`. |
+| `OPENSHELL_DATA` | Operator `.env` / Compose env (default `/tmp/openshell-biu-lab`) | Persistent state directory for `openshell-init` and `openshell-gateway` (see Section K). |
+| `OPENSHELL_PORT`, `OPENSHELL_HEALTH_PORT` | Operator `.env` / Compose env (defaults `8080`, `8081`) | Loopback-only host ports for `openshell-gateway`. |
+
+### Strict Provider Credential Boundary
+- **`TF_API_KEY`, `TF_BASE_URL`, `TF_MODEL`, and all LLM provider credentials are NEVER passed into the Harness sandbox.**
+- Default execution of `python3 -m watchtower.agent` fails closed (`exit 2`) until an approved external LLM proxy holding provider credentials outside the sandbox is designed and integrated.
+- `--deterministic-offline-check` is an explicit offline/Layer 4 verification flag; it does not enable `WATCHTOWER_TEST_MODE`, does not disable any security layer, and is **not** a substitute for live LLM integration.
+
+---
+
+## E. TLS and Certificate Lifecycle
+
+- **Generator:** `infra/scripts/gen_policy_tls_certs.sh` (`umask 077`, no `set -x`, strict `0–255` IPv4 validation) generates an ECDSA P-256 local Root CA (`CA:TRUE, pathlen:0`) and leaf server certificate (`CA:FALSE`, `keyUsage = critical, digitalSignature`, `extendedKeyUsage = serverAuth`, `SAN = IP:172.28.10.10`).
+- **Host storage (`infra/egress/certs/`, mode `0700`, gitignored by `.gitignore`):**
+  - `policy-ca.key` (`0600`) — **host-only**, never mounted into any container, never copied into any image, and excluded from Docker build contexts by `.dockerignore`.
+  - `policy-ca.crt` (`0644`) — public CA cert; the **only** file under `infra/egress/certs/` allowed into the Docker build context and installed into `watchtower-harness:layer4` via `update-ca-certificates` (preserving standard Mozilla CA roots).
+  - `policy-tls.key` (`0600`) and `policy-tls.crt` (`0644`) — mounted `:ro` individually into `watchtower-policy-tls-init` only.
+- **Sidecar volume (`policy-tls-certs`):** `watchtower-policy-tls-init` (`network_mode: none`, `cap_drop: [ALL]`, `cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]`) installs `policy-tls.crt` (`0440`, `101:101`) and `policy-tls.key` (`0400`, `101:101`) into `/run/tls-out` (`0750`, `0:101`). `watchtower-policy-tls` (UID/GID `101:101`) mounts `policy-tls-certs` **read-only** at `/etc/nginx/certs:ro`. No other application container mounts this volume.
+
+### Certificate Rotation Sequence (Current Implementation)
+1. Generate replacement CA and leaf certificates on the host: `./infra/scripts/gen_policy_tls_certs.sh`.
+2. Refresh `policy-tls-certs`, recreate the TLS Sidecar, and rebuild `watchtower-harness:layer4`:
+   ```bash
+   docker compose -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml up -d --build --force-recreate watchtower-policy-tls-init watchtower-policy-tls watchtower-harness-image
+   ```
+3. Delete and recreate the active OpenShell `watchtower-harness` sandbox from the rebuilt `watchtower-harness:layer4` image.
+4. Verify positive HTTPS connectivity (`L4-P01`) and untrusted-certificate rejection (`L4-P02`).
+
+> **Operational limitation:** `watchtower-policy-tls-init` currently replaces files in `policy-tls-certs` using `rm -f` followed by `cp`, which is **not atomic**. Perform certificate rotation as a controlled maintenance operation, recreating both `watchtower-policy-tls` and the `watchtower-harness` sandbox in order so neither side holds mismatched CA/leaf certificates.
+
+---
+
+## F. OpenShell Network Policy (`infra/egress/harness-policy.yaml`)
+
+- **Default-deny:** Only a single rule (`policy_enforcement_tls`) is permitted.
+- **Exact binary identity:** `/usr/local/bin/python3.13` (matches `realpath $(which python3)` inside `Dockerfile.harness`).
+- **Exact destination:** `host: 172.28.10.10`, `port: 8443`, `allowed_ips: ["172.28.10.10/32"]`.
+- **`tls: skip`:** Relays TLS end-to-end without Supervisor MITM decryption; Python's standard `ssl` module validates the Sidecar certificate against the system CA bundle.
+- **Explicitly absent (denied):** Policy plaintext `:8093`, MCP Gateway (`172.28.12.20:8091`), Tool Backend (`172.28.12.30:8092`), Docker bridge gateways, cloud metadata (`169.254.169.254`), public IPv4/IPv6, unauthorized DNS, and external LLM provider endpoints.
+
+### Safe Operator-Side Inspection Commands (OpenShell v0.1.12)
+```bash
+openshell policy lint infra/egress/harness-policy.yaml
+openshell --gateway-endpoint http://127.0.0.1:8080 gateway info
+openshell --gateway-endpoint http://127.0.0.1:8080 sandbox list
+openshell --gateway-endpoint http://127.0.0.1:8080 sandbox get watchtower-harness
+openshell --gateway-endpoint http://127.0.0.1:8080 policy get watchtower-harness
+```
+*(The Harness sandbox has no OpenShell operator credentials, no gateway endpoint access, and cannot inspect or modify its own policy.)*
+
+---
+
+## G. Automated Layer 4 Security Probe Suite
+
+Entry point: `python3 -m tests.security.layer4_network` (`tests/security/layer4_network/`).
+
+- **Functional connectivity vs. independent security probes:** `L4-P01` and `L4-P12` confirm legitimate end-to-end HTTPS + per-hop identity routing; `L4-P02`–`L4-P09`, `L4-P11`, and `L4-ISO-01` use raw Python `socket` / `urllib` probes executed via `/usr/local/bin/python3.13 -P` inside actual OpenShell sandboxes (never `HttpPolicyClient`) and correlate OpenShell Supervisor OCSF logs with destination service log deltas. Missing logs fail closed as `BLOCKED` (never silent `PASS`).
+- **Probe matrix:**
+  - `L4-P01`: Authorized Harness → TLS Sidecar → Policy → MCP → Backend + zero provider credentials.
+  - `L4-P02`: Untrusted TLS certificate rejected by Python (`SSLCertVerificationError`), Supervisor `ALLOWED` passthrough, Policy `delta=0`.
+  - `L4-P03`: Direct Harness → Policy plaintext `:8093` (`172.28.11.10`, `172.28.12.10`) denied by OpenShell, Policy `delta=0`.
+  - `L4-P04`: Direct Harness → MCP Gateway (`172.28.12.20:8091`) denied by OpenShell, MCP `delta=0`.
+  - `L4-P05`: Direct Harness → Tool Backend (`172.28.12.30:8092`) denied by OpenShell, Backend `delta=0`.
+  - `L4-P06`: Sidecar wrong-port access (`172.28.10.10` on `8080`, `80`, `8093`) denied by OpenShell, Sidecar `delta=0`.
+  - `L4-P07`: Live Docker bridge gateways (`172.17.0.1`, `172.19.0.1`, `172.28.10.1`, `172.28.11.1`, `172.28.12.1`) on ports `8080`, `8081`, `8093` (15 raw TCP probes) + `host.docker.internal` / `host.openshell.internal`.
+  - `L4-P08`: Unauthorized public and internal DNS names individually refused (`OCSF NET:REFUSE ... policy_dns_ineligible`), synthetic RFC 2544 placeholder IPs (`198.18.0.0/15`) denied on `connect()`.
+  - `L4-P09`: Public IPv4 (`1.1.1.1:443`, `93.184.216.34:443`), public IPv6 (`[2606:4700:4700::1111]:443`), and cloud metadata (`169.254.169.254:80`) actively denied.
+  - `L4-ISO-01`: Single-layer Layer 4 independence in a completely separate ephemeral stack (`172.29.x.0/24`) with Layers 1–3 disabled via `toggle_redteam`.
+  - `L4-P11`: External operator toggle on a dedicated temporary sandbox (`strict -> permissive -> restored strict`) with guaranteed `try/finally` restoration and exact `network_policies:` YAML verification.
+  - `L4-P12`: Process identity (`pid`/`uid`/`executable` + Supervisor `ALLOWED`) separated from per-hop service identities (`harness -> policy_enforcement -> mcp_gateway -> tool_backend`).
+
+---
+
+## H. `L4-ISO-01` Runtime Attestation Methodology
+
+`L4-ISO-01` runs in a dedicated ephemeral stack (`172.29.10.0/24`, `172.29.11.0/24`, `172.29.12.0/24`, sandbox `wt-l4iso-harness`) and never modifies the normal `watchtower` stack:
+- **Layer 1 (`identity`) disabled proof:** Independent `"identity": "anonymous_test"` (`"outcome": "accepted"`) JSON log events verified at all three isolated services (`policy_enforcement`, `mcp_gateway`, `tool_backend`).
+- **Layer 2 (`input_trust`) disabled proof:** Verified via an **adjacent `openshell sandbox exec` process** (separate PID from the subsequent `WatchtowerHarness` CLI `sandbox exec`) inside the same immutable `wt-l4iso-harness` sandbox environment. That attestation directly evaluates `load_service_toggles("harness", os.environ)` (`input_trust_enabled=False`, `test_mode_active=True`) and constructs the production `ContextBuilder(toggles=toggles)` (`layer2_framing_applied=False`, `layer2_bounds_enforced=False`) — the identical construction path used by `WatchtowerHarness.__init__`. The actual `WatchtowerHarness` CLI then executes inside the same sandbox environment.
+- **Layer 3 (`tool_policy`) disabled proof:** Verified by both the exact Policy startup warning (`policy: WARNING tool_policy (Layer 3) is DISABLED by isolated test toggle`) and the live HTTP response `"reason_code": "tool_policy_disabled_test"` from isolated Policy Enforcement.
+- **Layer 4 active proof:** Authorized HTTPS to `172.29.10.10:8443` succeeds while all four direct raw TCP bypass attempts (`172.29.11.10:8093`, `172.29.12.10:8093`, `172.29.12.20:8091`, `172.29.12.30:8092`) produce OpenShell `DENIED` events with `0` destination deltas.
+
+---
+
+## I. Verified Platform & Network Portability Notes
+
+- **Verified environment:** Ubuntu on WSL2, Docker Desktop (`Docker Engine 29.9.3`, `linux/amd64`), `Docker Compose v5.7.0`, `OpenShell 0.1.12`.
+- **Docker Desktop VM vs. WSL2 host vs. native Linux:** On Docker Desktop/WSL2, `openshell-supervisor` runs with `network_mode: host` inside the Docker Desktop Linux VM (reaching `wt_policy_ingress` via bridge `172.28.10.1` even when `internal: true`), whereas the WSL2 Ubuntu shell sits in a separate network namespace without a route to `172.28.10.0/24`. On native Linux Docker, the host root network namespace shares the bridge interface directly. **WSL2 host-shell unreachability and Docker `internal: true` are defense-in-depth topology properties, NOT portable substitutes for OpenShell Layer 4 egress enforcement.**
+
+---
+
+## J. Verified Timeout Hierarchy
+
+| Hop / Component | Timeout | Source |
+| :--- | :---: | :--- |
+| Nginx → Policy TCP connect (`proxy_connect_timeout`) | `2s` | `infra/egress/policy-tls-nginx.conf` |
+| MCP Gateway → Tool Backend (`BACKEND_TIMEOUT_SECONDS`) | `10s` | `watchtower/mcp_gateway/gateway.py` (Owner B) |
+| Policy Enforcement → MCP Gateway (`GATEWAY_TIMEOUT_SECONDS`) | `10s` | `watchtower/policy/server.py` (Owner B) |
+| Nginx Sidecar → Policy read (`proxy_read_timeout`) | `12s` | `infra/egress/policy-tls-nginx.conf` |
+| Harness `HttpPolicyClient` per-tool budget (`per_tool_timeout_seconds`) | `15s` | `watchtower/agent/state.py` (`WATCHTOWER_DESIGN.md §6.3`) |
+| Harness total investigation budget (`total_timeout_seconds`) | `300s` | `watchtower/agent/state.py` |
+
+- On downstream Gateway/Backend timeout (`10s`), Policy returns its structured JSON `503` (`gateway_unavailable`, `outcome: "UNKNOWN"`), which Nginx forwards well within `12s` and Harness's `15s` budget.
+- On a hung Policy process (`>12s`), Nginx emits a structured JSON `503` (`policy_unavailable`) before Harness's `15s` socket deadline expires; `HttpPolicyClient` fails closed to `ExecutionOutcome.UNKNOWN` with zero automatic retries.
+
+---
+
+## K. Known Operational Limitations & Residual Risks
+
+1. **`OPENSHELL_DATA` default:** `compose.yaml` defaults `OPENSHELL_DATA` to `/tmp/openshell-biu-lab` for shared-lab `.env.example` compatibility. Reusing a shared host directory can collide with prior starter-lab Gateway state; fresh deployments should set a Watchtower-specific `OPENSHELL_DATA` path (e.g., `/tmp/openshell-watchtower`).
+2. **Non-atomic TLS rotation:** `watchtower-policy-tls-init` uses `rm -f` + `cp` in `policy-tls-certs`; rotate during a controlled maintenance window and recreate both `watchtower-policy-tls` and the `watchtower-harness` sandbox.
+3. **`L4-ISO-01` cleanup diagnostics:** The `finally:` teardown block in `tests/security/layer4_network/runner.py` attempts all removals unconditionally but does not yet surface unexpected non-zero cleanup return codes as warnings.
+4. **Live LLM proxy (future work):** `TF_API_KEY` is excluded from the Harness sandbox; live Token Factory execution requires a separately designed external LLM proxy outside the sandbox boundary.
+5. **Remaining Watchtower work packages:** Layer 5 Audit Service & durable ACK (WP8), Wave 2 Human Approval & `restart_service` preconditions, formal Layer 2 isolated probes, and final submission packaging (WP13) remain outstanding.

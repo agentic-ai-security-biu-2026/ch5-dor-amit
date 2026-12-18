@@ -1,0 +1,38 @@
+# Watchtower Harness workload image for OpenShell v0.1.12 (WP7 Step 3C1).
+#
+# Security properties:
+# - Digest-pinned official Python 3.13.18-slim-trixie multi-arch OCI index.
+# - Copies ONLY the public Policy Root CA certificate (never private keys) into the
+#   system trust store while preserving normal public CA roots.
+# - Installs ONLY the four packages required by the Harness CLI (agent, context,
+#   contracts, llm) directly into /usr/local/lib/python3.13/site-packages/watchtower
+#   owned by root:root (0:0, non-writable by UID 1000), so module resolution works
+#   inside OpenShell without relying on scrubbed ENV variables like PYTHONPATH.
+# - /sandbox WORKDIR remains owned and writable by non-root UID 1000:1000.
+# - Contains zero server-side backend packages, provider API keys, gateway tokens,
+#   Docker sockets, or operator secrets.
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONSAFEPATH=1
+
+# Install ONLY the public Policy Ingress Root CA into the system trust store.
+# Public Mozilla CA roots in /etc/ssl/certs/ca-certificates.crt are preserved.
+COPY infra/egress/certs/policy-ca.crt /usr/local/share/ca-certificates/watchtower-policy-ca.crt
+RUN update-ca-certificates \
+ && useradd --create-home --uid 1000 sandbox \
+ && mkdir -p /sandbox /usr/local/lib/python3.13/site-packages/watchtower \
+ && chown 1000:1000 /sandbox \
+ && chmod 0755 /sandbox /usr/local/lib/python3.13/site-packages/watchtower
+
+# Copy only the minimal Harness import graph, owned by root:root and read-only.
+COPY --chown=0:0 watchtower/__init__.py /usr/local/lib/python3.13/site-packages/watchtower/__init__.py
+COPY --chown=0:0 watchtower/agent /usr/local/lib/python3.13/site-packages/watchtower/agent
+COPY --chown=0:0 watchtower/context /usr/local/lib/python3.13/site-packages/watchtower/context
+COPY --chown=0:0 watchtower/contracts /usr/local/lib/python3.13/site-packages/watchtower/contracts
+COPY --chown=0:0 watchtower/llm /usr/local/lib/python3.13/site-packages/watchtower/llm
+RUN chmod -R u=rwX,go=rX /usr/local/lib/python3.13/site-packages/watchtower
+
+WORKDIR /sandbox
+USER 1000:1000

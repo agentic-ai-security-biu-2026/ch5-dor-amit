@@ -1,0 +1,142 @@
+# Watchtower — Layer 4 TLS Ingress Sidecar & Internal Network Overlay (WP7 Step 3C1).
+#
+# Launch together with compose.yaml and Owner B's unmodified compose.backend-dev.yaml:
+#   docker compose -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml up -d --build
+#
+# Prerequisites:
+# 1. Local Policy TLS PKI generated on the host:
+#      ./infra/scripts/gen_policy_tls_certs.sh
+#    (Root CA private key policy-ca.key stays host-only and is never mounted or copied.)
+# 2. Distinct 64-hex Layer 1 tokens set in .env or environment:
+#      WATCHTOWER_TOKEN_HARNESS, WATCHTOWER_TOKEN_POLICY_ENFORCEMENT, WATCHTOWER_TOKEN_MCP_GATEWAY
+#
+# Certificate rotation workflow:
+# 1. Re-run ./infra/scripts/gen_policy_tls_certs.sh on the host.
+# 2. Re-run `docker compose -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml up -d --build --force-recreate watchtower-policy-tls-init watchtower-policy-tls watchtower-harness-image`
+#    which atomically refreshes the leaf cert/key in `policy-tls-certs` (0440/0400, 101:101),
+#    restarts the Nginx TLS sidecar, and rebuilds `watchtower-harness:layer4` with the new
+#    public `policy-ca.crt`. Recreate any active OpenShell sandbox from `watchtower-harness:layer4`.
+
+name: watchtower
+
+services:
+  # Declarative one-shot leaf TLS material installer.
+  # Receives ONLY the leaf cert and leaf key (:ro); policy-ca.key remains host-only.
+  watchtower-policy-tls-init:
+    image: nginx/nginx-unprivileged@sha256:4d4a6da0f8f556d28219a23cf9560936a6c340575989adb5446e56847bf74829
+    user: "0:0"
+    network_mode: "none"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+    entrypoint: ["/bin/sh", "-eu", "-c"]
+    command:
+      - |
+        umask 077
+        rm -f /run/tls-out/policy-tls.crt /run/tls-out/policy-tls.key
+        cp /run/tls-src/policy-tls.crt /run/tls-out/policy-tls.crt
+        cp /run/tls-src/policy-tls.key /run/tls-out/policy-tls.key
+        chown 101:101 /run/tls-out/policy-tls.crt /run/tls-out/policy-tls.key
+        chmod 0440 /run/tls-out/policy-tls.crt
+        chmod 0400 /run/tls-out/policy-tls.key
+        chown 0:101 /run/tls-out
+        chmod 0750 /run/tls-out
+    volumes:
+      - ./infra/egress/certs/policy-tls.crt:/run/tls-src/policy-tls.crt:ro
+      - ./infra/egress/certs/policy-tls.key:/run/tls-src/policy-tls.key:ro
+      - policy-tls-certs:/run/tls-out
+
+  # Hardened unprivileged Nginx TLS termination sidecar in front of watchtower-policy.
+  watchtower-policy-tls:
+    image: nginx/nginx-unprivileged@sha256:4d4a6da0f8f556d28219a23cf9560936a6c340575989adb5446e56847bf74829
+    user: "101:101"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,uid=101,gid=101,mode=0700
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+    depends_on:
+      watchtower-policy-tls-init:
+        condition: service_completed_successfully
+      watchtower-policy:
+        condition: service_healthy
+    volumes:
+      - ./infra/egress/policy-tls-nginx.conf:/etc/nginx/nginx.conf:ro
+      - policy-tls-certs:/etc/nginx/certs:ro
+    networks:
+      wt_policy_ingress:
+        ipv4_address: 172.28.10.10
+      wt_policy_link:
+        ipv4_address: 172.28.11.2
+    healthcheck:
+      test: ["CMD", "/usr/bin/nc", "-z", "127.0.0.1", "8443"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  # Builds and smoke-checks the minimized root-owned Harness workload image consumed by OpenShell
+  # (`openshell sandbox create --from watchtower-harness:layer4`). Runs offline with zero secrets.
+  watchtower-harness-image:
+    build:
+      context: .
+      dockerfile: infra/openshell/Dockerfile.harness
+    image: watchtower-harness:layer4
+    user: "1000:1000"
+    network_mode: "none"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+    command: ["/usr/local/bin/python3.13", "-P", "-m", "watchtower.agent", "--help"]
+
+  # Overlay Owner B's services onto isolated internal networks and remove host port publication.
+  watchtower-policy:
+    ports: !reset []
+    networks:
+      wt_policy_link:
+        ipv4_address: 172.28.11.10
+      wt_backend:
+        ipv4_address: 172.28.12.10
+
+  watchtower-mcp-gateway:
+    networks:
+      wt_backend:
+        ipv4_address: 172.28.12.20
+
+  watchtower-tool-backend:
+    networks:
+      wt_backend:
+        ipv4_address: 172.28.12.30
+
+  watchtower-monitoring:
+    networks:
+      wt_backend:
+        ipv4_address: 172.28.12.40
+
+networks:
+  wt_policy_ingress:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.28.10.0/24
+
+  wt_policy_link:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.28.11.0/24
+
+  wt_backend:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.28.12.0/24
+
+volumes:
+  policy-tls-certs:

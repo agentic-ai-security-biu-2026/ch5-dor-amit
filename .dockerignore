@@ -13,3 +13,8 @@ host-notes/
 *.md
 compose*.yaml
 Dockerfile*
+infra/egress/certs/*
+!infra/egress/certs/policy-ca.crt
+**/*.key
+**/*.csr
+**/*.srl

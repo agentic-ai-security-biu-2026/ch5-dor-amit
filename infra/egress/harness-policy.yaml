@@ -1,0 +1,23 @@
+# Strict default-deny OpenShell v0.1.12 sandbox network policy for Watchtower Harness (WP7 Step 3B).
+#
+# Allows ONLY:
+# - Executable: /usr/local/bin/python3.13 (exact realpath inside Dockerfile.harness)
+# - Destination: 172.28.10.10:8443 (Policy TLS sidecar ingress IP/port, /32 pinned)
+# - tls: skip — OpenShell relays end-to-end TLS without MITM interception; Python's
+#   stdlib ssl verifies the server certificate against the system trust store.
+#
+# Note: OpenShell v0.1.12 rejects `protocol: tcp` with IP literals; omitting `protocol`
+# with `tls: skip` passes `openshell policy lint` and enforces binary + IP/port policy.
+version: 1
+
+network_policies:
+  policy_enforcement_tls:
+    name: watchtower-policy-enforcement-tls
+    endpoints:
+      - host: 172.28.10.10
+        port: 8443
+        tls: skip
+        allowed_ips:
+          - 172.28.10.10/32
+    binaries:
+      - path: /usr/local/bin/python3.13
