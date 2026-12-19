@@ -29,7 +29,11 @@ class RelayRulesTests(unittest.TestCase):
     def test_a_correct_relay_passes_for_each_relay_type(self) -> None:
         for event_type in RELAY_TYPES:
             with self.subTest(event_type=event_type):
-                validate_event(event(event_type=event_type, correlation_id="call-1"), source="policy_enforcement")
+                inc = None if event_type == "input_trust_rejected" else INC
+                validate_event(
+                    event(event_type=event_type, incident_id=inc, correlation_id="call-1"),
+                    source="policy_enforcement",
+                )
 
     def test_relay_must_be_delegated_caller_with_actor_harness(self) -> None:
         bad = [

@@ -24,7 +24,7 @@ def make_event() -> dict:
                        actor="policy_enforcement", actor_provenance="delegated_caller",
                        action="restart_service", decision="consumed", reason_code="approval_consumed",
                        correlation_id="apr-" + "a" * 32, occurred_at_utc="2026-12-18T12:00:00Z",
-                       metadata={"call_id": "call-1"})
+                       metadata={"call_id": "call-1", "action_binding": "c" * 64})
 
 
 def good_ack(event: dict, **overrides) -> dict:
