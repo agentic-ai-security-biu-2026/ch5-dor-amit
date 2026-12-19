@@ -64,7 +64,7 @@ class PolicyChainTests(unittest.TestCase):
         cls._tmp = tempfile.TemporaryDirectory()
         cls.state = SimulationState(Path(cls._tmp.name) / "state.json")
 
-        cls.backend = create_backend(load_backend({"WATCHTOWER_TOKEN_MCP_GATEWAY": MCP}), cls.state, "127.0.0.1", 0)
+        cls.backend = create_backend(load_backend({"WATCHTOWER_TOKEN_MCP_GATEWAY": MCP, "WATCHTOWER_TOKEN_TOOL_BACKEND": secrets.token_hex(32)}), cls.state, "127.0.0.1", 0)
         serve(cls.backend)
         backend_url = f"http://127.0.0.1:{cls.backend.server_address[1]}"
 

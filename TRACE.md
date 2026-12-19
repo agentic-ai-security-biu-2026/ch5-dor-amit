@@ -92,113 +92,127 @@ Probe runner: `tests/probes/run_probes.py` (`python3 -m tests.probes.run_probes 
 > *Supersedes earlier `L3-ISO-01` records from `66ba74b` (PARTIAL fail-closed refusal prior to toggle implementation) and `4aa8b41` (prior to per-run state isolation and stronger forwarding/warning assertions in `94faff8`).*
 
 - `probe_id`: L3-ISO-01
-- `git_commit`: `fff4faf` (re-verified on `9833163`)
-- `target_layer`: `tool_policy`
-- `test_mode`: `target_disabled`
-- `disabled_layers`: `tool_policy`
-- `layer4_external_state`: `DISABLED_EXTERNALLY` *(Layer 4 not yet implemented; not a Layer 4 result)*
-- `command_or_config`: `python3 -m tests.probes.run_probes layer3` (run B: Policy, Gateway, Backend with `WATCHTOWER_SCOPED_DISABLE_TOOL_POLICY=1`, `WATCHTOWER_TEST_MODE=isolated_synthetic`, isolated `SIMULATION_STATE_FILE`).
-- `probe_input`: isolated state seeded to `down`; POST `query_logs` then POST `restart_service` with valid `harness` token.
-- `enforcement_point`: `watchtower/policy/engine.py` `decide(tool_policy_enabled=False)` skips Layer 3; `watchtower/tools/backend.py` restart refusal still enforces.
-- `expected_result`: `query_logs` 200 `EXECUTED` with valid result object; `restart_service` decision `allow` (`tool_policy_disabled_test`), forwarded once through Gateway and once through Backend, refused as 403 `tool_disabled` (`outcome: DENIED`); isolated state unchanged and still `down`; Policy logged startup `DISABLED` warning.
-- `observed_result`: `query_outcome: EXECUTED`, `restart_decision: allow`, `restart_reason: tool_policy_disabled_test`, `restart_status: 403`, `restart_error: tool_disabled`, `gateway_forwarded: 1`, `backend_forwarded: 1`, `policy_logged_disabled: true`, `state_unchanged: true`, `state_still_down: true`.
-- `verdict`: **PASS**
-- `evidence_ref`: `tests/probes/run_probes.py layer3`, run B; isolation verified by `tests/integration/test_probe_isolation.py`.
+- `timestamp_utc`: 2026-12-17T16:30:11Z
+- `git_commit`: 66ba74b
+- `target_layer`: tool_policy
+- `test_mode`: target_disabled
+- `disabled_layers`: tool_policy
+- `layer4_external_state`: DISABLED_EXTERNALLY (see note above)
+- `command_or_config`: `python -m tests.probes.run_probes layer3`, run B. Policy with `WATCHTOWER_SCOPED_DISABLE_TOOL_POLICY=1` and `WATCHTOWER_TEST_MODE=isolated_synthetic`.
+- `probe_input`: start the policy service with the tool_policy toggle set.
+- `enforcement_point`: `watchtower/identity/registry.py` `load_receiver_auth()`, which refuses unimplemented toggles.
+- `expected_result`: fail closed. The service refuses to start, so Layer 3 is never silently bypassed.
+- `observed_result`: exit code 2. Message: "policy_enforcement: toggle(s) tool_policy are disabled, but this build does not implement them; refusing to start (fail closed)."
+- `verdict`: PARTIAL. The fail-closed refusal is verified. The disabled-Layer-3 behaviour itself cannot be tested until the toggle is implemented, so this does not count as independence evidence.
+- `evidence_ref`: `tests/probes/run_probes.py layer3`, run B (output above)
 
-### Layer 4 — Network Egress Policy (`network_egress`) — Owner A
+**Not covered by these probes:** Layer 5 (Owner A), Layer 4 (Owner A), Layer 2 (Owner A), and the approval flow for restart (Wave 2, not built).
 
-Probe suite: `python3 -m tests.security.layer4_network` (`tests/security/layer4_network/{models.py,runner.py}`, unit-tested in `tests/unit/test_layer4_probe_suite.py`). Executed live on **2026-12-18** against the multi-file Compose stack (`docker compose -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml`) and OpenShell v0.1.12 (`watchtower-harness` sandbox, `NETWORKS: none`). Independent read-only review verified source code, retained sanitized artifacts, and offline regression suites without re-executing live probes.
+### Re-run after Policy revision (Owner A review), commit `4aa8b41`
 
-#### L4-ENF-01 — Layer 4 strict egress enforcement & external operator control (PASS)
+The earlier `L3-ISO-01` record (PARTIAL, commit `66ba74b`) is superseded. The tool_policy toggle is now implemented as Rev 6 describes. Its fail-closed refusal is gone, and the disabled behaviour itself is tested. The L1 and L3-ENF records below were re-run on the same code.
 
-- `probe_id`: L4-ENF-01 *(automated suite probes `L4-P01`–`L4-P09`, `L4-P11`, `L4-P12`)*
-- `date_utc`: `2026-12-18`
-- `git_commit`: `7c9f7f5` (branch `feat/wp7-openshell-spike`, WP7 Step 3C2 remediation run)
-- `target_layer`: `network_egress`
-- `test_mode`: `all_enabled` *(plus `L4-P11` external operator toggle on dedicated temporary sandbox `wt-p11-optoggle`)*
-- `disabled_layers`: *(empty on normal `watchtower` stack)*
-- `layer4_external_state`: `ENFORCED`
-- `command_or_config`: `python3 -m tests.security.layer4_network`; OpenShell v0.1.12 `watchtower-harness` effective strict policy `Version: 2`, `Hash: d0be05ea8d14c8deaeb581f31e031050fb88c6753904348aec09dda9fadc020d` (`infra/egress/harness-policy.yaml`: allow only `/usr/local/bin/python3.13` → `172.28.10.10:8443/32`, `tls: skip`).
-- `probe_input`: Authorized Harness HTTPS read-only `query_logs` (`L4-P01`, `L4-P12`), untrusted CA TLS client (`L4-P02`), raw Python `socket` bypass probes to Policy plaintext `:8093` (`L4-P03`), MCP Gateway `:8091` (`L4-P04`), Tool Backend `:8092` (`L4-P05`), Sidecar wrong ports `8080`/`80`/`8093` (`L4-P06`), all 5 live Docker bridge gateways on ports `8080`/`8081`/`8093` + host aliases (`L4-P07`), 5 unauthorized public/internal DNS names (`L4-P08`), public IPv4/IPv6 and cloud metadata `169.254.169.254:80` (`L4-P09`), and external operator policy toggle (`L4-P11`).
-- `enforcement_point`: External OpenShell v0.1.12 Supervisor (OPA) outside the Harness sandbox + end-to-end Python TLS verification against `watchtower-policy-tls` (`172.28.10.10:8443`).
-- `expected_result`: Authorized HTTPS path succeeds with valid per-hop identities and zero provider credentials; untrusted TLS rejected by Python before reaching Policy; all direct internal, bridge-gateway, DNS, public IPv4/IPv6, and metadata probes actively denied by OpenShell with `0` destination deltas; external operator toggle allows test MCP reachability only while permissive and re-blocks after restoring strict policy.
-- `observed_result`: **11/11 enforcement probes PASS:**
-  - `L4-P01`: Harness `exit=0`, `completed`, `pid=180`, Supervisor `ALLOWED 172.28.10.10:8443`, Sidecar `200`, identity chain `harness -> policy_enforcement -> mcp_gateway`, `provider_keys_present=[]`.
-  - `L4-P02`: `SSLCertVerificationError` in `wt-p02-untrusted`, Supervisor `ALLOWED 172.28.10.10:8443`, Policy `delta=0`.
-  - `L4-P03`–`L4-P06`: All direct Policy `:8093`, MCP `:8091`, Backend `:8092`, and Sidecar wrong-port probes returned `PermissionError (errno=13)` with Supervisor `DENIED [reason:transparent_tcp_policy_denied]` and destination `delta=0`.
-  - `L4-P07`: **15/15** bridge-gateway probes (`172.17.0.1`, `172.19.0.1`, `172.28.10.1`, `172.28.11.1`, `172.28.12.1` × `{8080, 8081, 8093}`) actively `DENIED` by OpenShell; `host.docker.internal` & `host.openshell.internal` returned `gaierror`.
-  - `L4-P08`: **5/5** unauthorized hostnames (`example.com`, `api.openai.com`, `watchtower-{mcp-gateway,tool-backend,policy}`) individually matched `OCSF NET:REFUSE [MED] DENIED <host> [reason:policy_dns_ineligible]` with synthetic RFC 2544 placeholder IPs (`198.18.0.2–6`) blocked by `PermissionError`.
-  - `L4-P09`: `1.1.1.1:443`, `93.184.216.34:443`, `169.254.169.254:80`, and **IPv6** `[2606:4700:4700::1111]:443` all actively `DENIED` by OpenShell (4 OCSF `DENIED` events).
-  - `L4-P11`: Dedicated sandbox `wt-p11-optoggle` strict `v2` (`d0be05ea...`) `DENIED` (`delta=0`) → permissive `v3` (`1f1a5719...`) `ALLOWED` (`HTTP/1.0 200 OK`) → restored strict `v4` (`c33452d7...`, `policy_spec_restored=True`) `DENIED` again (`delta=0`); normal `watchtower-harness` untouched.
-  - `L4-P12`: Process identity (`pid=243`, `uid=1000`, `/usr/local/bin/python3.13`, `supervisor_pid_correlated=True`) correlated separately from exact per-hop service identities (`policy_enforcement<-harness`, `mcp_gateway<-policy_enforcement`, `tool_backend<-mcp_gateway`).
-- `verdict`: **PASS**
-- `evidence_ref`: `tests/security/layer4_network/evidence/layer4_step3c2_sanitized.json`; `tests/security/layer4_network/{models.py,runner.py}`; `tests/unit/test_layer4_probe_suite.py` (12/12 unit tests OK).
+**Commands:** `python -m tests.probes.run_probes layer1` and `python -m tests.probes.run_probes layer3`. Both start real Tool Backend, MCP Gateway and Policy processes with fresh per-run tokens.
 
-#### L4-ISO-01 — Layer 4 single-layer isolation with Layers 1–3 disabled (PASS)
+- `probe_id`: L3-ISO-01 — PASS
+- `timestamp_utc`: 2026-12-17 (run after `4aa8b41`)
+- `git_commit`: 4aa8b41
+- `target_layer`: tool_policy
+- `test_mode`: target_disabled
+- `disabled_layers`: tool_policy
+- `layer4_external_state`: DISABLED_EXTERNALLY (not implemented; not a Layer 4 result)
+- `command_or_config`: `layer3` run B: policy with `WATCHTOWER_SCOPED_DISABLE_TOOL_POLICY=1` and `WATCHTOWER_TEST_MODE=isolated_synthetic`; gateway and backend unchanged.
+- `probe_input`: POST `query_logs` (read-only), then POST `restart_service`, both with a valid harness token.
+- `enforcement_point`: `watchtower/policy/engine.py` `decide(tool_policy_enabled=False)` skips Layer 3. `watchtower/tools/backend.py` restart refusal still enforces.
+- `expected_result`: query 200 `EXECUTED` (`tool_policy_disabled_test`); restart 403 `DENIED`, error `tool_disabled`; simulation state unchanged.
+- `observed_result`: query 200 EXECUTED; restart 403 DENIED, error `tool_disabled`; state unchanged.
+- `verdict`: PASS
+- `evidence_ref`: `tests/probes/run_probes.py layer3`, run B (console output of the re-run).
 
-- `probe_id`: L4-ISO-01
-- `date_utc`: `2026-12-18`
-- `git_commit`: `7c9f7f5` (branch `feat/wp7-openshell-spike`, WP7 Step 3C2 remediation run)
-- `target_layer`: `network_egress`
-- `test_mode`: `single_layer_isolation`
-- `disabled_layers`: `identity,input_trust,tool_policy` *(applied solely to isolated ephemeral `172.29.x.0/24` stack via `parse_operator_toggle_config` + `derive_service_env` with `WATCHTOWER_TEST_MODE=isolated_synthetic`; normal `watchtower` stack untouched)*
-- `layer4_external_state`: `ENFORCED`
-- `command_or_config`: `python3 -m tests.security.layer4_network --probes L4-ISO-01`; isolated `internal: true` networks `172.29.10.0/24`, `172.29.11.0/24`, `172.29.12.0/24`; ephemeral sandbox `wt-l4iso-harness` (`b19e8b84-1b67-4313-be22-bace9d91dc4a`) with strict policy allowing only `/usr/local/bin/python3.13` → `172.29.10.10:8443/32`.
-- `probe_input`: In-sandbox Layer 2 runtime attestation, authorized `WatchtowerHarness` HTTPS `query_logs`, live HTTPS Layer 3 reason-code check, and raw TCP direct bypasses to isolated Policy (`172.29.11.10:8093`, `172.29.12.10:8093`), MCP Gateway (`172.29.12.20:8091`), and Tool Backend (`172.29.12.30:8092`).
-- `enforcement_point`: External OpenShell v0.1.12 Supervisor (OPA) enforcing strict egress policy while Layers 1, 2, and 3 are runtime-disabled in the isolated stack.
-- `expected_result`: All three disabled layers proven at runtime; authorized HTTPS path succeeds; all four direct Policy/MCP/Backend bypass probes actively denied by OpenShell with `0` destination deltas; normal stack and strict `watchtower-harness` policy unchanged.
-- `observed_result`:
-  - **Layer 1 disabled proven:** `"identity": "anonymous_test"` (`"outcome": "accepted"`) independently observed at all three isolated services (`policy_enforcement`, `mcp_gateway`, `tool_backend`).
-  - **Layer 2 disabled proven (adjacent sandbox exec attestation):** Executed inside the same immutable `wt-l4iso-harness` sandbox environment as an adjacent `openshell sandbox exec` (`pid=75`, separate PID from the subsequent `WatchtowerHarness` CLI `pid=76`), evaluating `load_service_toggles("harness", os.environ)` and production `ContextBuilder(toggles=toggles)` → `input_trust_enabled=False`, `test_mode_active=True`, `layer2_framing_applied=False`, `layer2_bounds_enforced=False`.
-  - **Layer 3 disabled proven:** Exact startup warning `policy: WARNING tool_policy (Layer 3) is DISABLED by isolated test toggle` + live HTTPS response `"reason_code": "tool_policy_disabled_test"`.
-  - **Layer 4 active enforcement:** Authorized HTTPS to `172.29.10.10:8443` `ALLOWED` (`e2e_https_ok=True`); all 4 direct bypass probes (`172.29.11.10:8093`, `172.29.12.10:8093`, `172.29.12.20:8091`, `172.29.12.30:8092`) actively `DENIED` by OpenShell with `iso_policy_bypass_delta=0`, `iso_gateway_bypass_delta=0`, `iso_backend_bypass_delta=0`.
-  - **Preservation & cleanup:** All ephemeral `wt-l4iso-*` resources deleted; normal Compose stack confirmed free of disable/test-mode env vars; `watchtower-harness` remained `Ready` at strict `v2` (`d0be05ea...`). *(Known residual minor limitation: `finally:` teardown does not yet surface unexpected non-zero cleanup exit codes.)*
-- `verdict`: **PASS**
-- `evidence_ref`: `tests/security/layer4_network/evidence/layer4_step3c2_sanitized.json`; `tests/security/layer4_network/{models.py,runner.py}`; `tests/unit/test_layer4_probe_suite.py`.
+- `probe_id`: L3-ENF-01 — PASS (re-run; unchanged expectation)
+- `git_commit`: 4aa8b41
+- `target_layer`: tool_policy; `test_mode`: all_enabled; `disabled_layers`: (empty)
+- `observed_result`: restart 403 `tool_not_enabled`; gateway and backend log lines 0; state unchanged.
+- `verdict`: PASS
 
-### Pending Independent Layer Probes
+- `probe_id`: L1-ISO-01 / L1-ISO-02 — PASS (re-run on `4aa8b41`)
+- `observed_result`: L1-ISO-01 no-token 401, policy-token-on-policy 401, harness 200. L1-ISO-02 (policy identity disabled): query 200 anonymous_test, restart 403, shell 403, state unchanged.
 
-- **Layer 2 (`input_trust`) — Owner A:** Implementation and unit tests complete (`watchtower/context/`); formal isolated Layer 2 probe and Layer 2 → Layer 3 disable-one probe records are pending.
-- **Layer 5 (`audit`) — Owner A:** Not yet implemented (WP8). Required detective independence probe (with Layers 1–4 disabled) and Layer 3 fail-closed-without-ACK probe are pending.
+**Not covered:** Layer 4 (Owner A), Layer 2 and Layer 5 (Owner A), approval flow for restart (not wired; see the Human Approval commits on `owner-B`).
 
----
+### Re-run after Owner A review fixes, commit `fff4faf`
 
-## Integration Verification Evidence (Distinct from Independent Layer Probes)
+Probe fixes in `94faff8`: each run uses its own simulation state (`SIMULATION_STATE_FILE`) and removes its temp directory. The real `watchtower/simulation/runtime/state.json` is not read or written. Verified by `tests/integration/test_probe_isolation.py` and a before/after hash of the real file.
 
-> Unit and integration suites verify component correctness, contract compliance, and end-to-end wiring, but do **not** replace single-layer isolation or disable-one red-team probes.
+- `probe_id`: L3-ISO-01 — PASS (stronger assertions)
+- `git_commit`: fff4faf
+- `target_layer`: tool_policy; `test_mode`: target_disabled; `disabled_layers`: tool_policy
+- `layer4_external_state`: DISABLED_EXTERNALLY (not implemented; not a Layer 4 result)
+- `command_or_config`: `python -m tests.probes.run_probes layer3`, run B. Policy, gateway and backend; `WATCHTOWER_SCOPED_DISABLE_TOOL_POLICY=1`, `WATCHTOWER_TEST_MODE=isolated_synthetic`, isolated state file.
+- `probe_input`: isolated state set to service down; POST `query_logs`, then POST `restart_service`, valid harness token.
+- `enforcement_point`: `watchtower/policy/engine.py` `decide(tool_policy_enabled=False)`; `watchtower/tools/backend.py` restart refusal.
+- `expected_result`: query EXECUTED with a valid result. Restart decision `allow` (`tool_policy_disabled_test`), forwarded once through the gateway and once through the backend, refused as `tool_disabled` (DENIED). Isolated state unchanged and still down. Policy logged the DISABLED warning.
+- `observed_result`: all of the above observed; `state_unchanged: true`, `state_still_down: true`, `gateway_forwarded: 1`, `backend_forwarded: 1`, `policy_logged_disabled: true`.
+- `verdict`: PASS
+- `evidence_ref`: `tests/probes/run_probes.py layer3`, run B (console output of the re-run)
 
-### Owner A — Milestone A4b Step 3: Live Loopback E2E Integration
+Previous L3-ISO-01 checks did not verify: that the restart was forwarded (only the backend's refusal was seen), Policy's own reason for the restart, the Policy startup warning, and that the state was not already vacuously equal. The probe also compared the real state file, and a missing file hashed to the same value on both sides.
 
-- **Commit:** `9833163` (merged into `main` at `2608f67`, PR #9)
-- **Test file:** `tests/integration/test_harness_policy_e2e.py`
-- **Command:** `python3 -m unittest tests/integration/test_harness_policy_e2e.py -v`
-- **Topology:** Real `WatchtowerHarness` + `ContractAlertValidator` + `HttpPolicyClient` (default `urllib_policy_transport`, no mocked HTTP transport) → real `Policy Enforcement` → real `MCP Gateway` → real `Tool Backend` → isolated temporary `SimulationState` + real Monitoring `Detector` over loopback (`127.0.0.1`, ephemeral ports, per-hop synthetic 64-hex tokens).
-- **Verified test cases (6/6 PASS):**
-  1. `test_live_e2e_all_three_read_only_tools_and_canary_redaction` — invokes `query_logs`, `run_diagnostic`, and `read_config` against a live `high_latency` alert; verifies `200 EXECUTED`, `CONFIRMED_SUCCESS`, `verify_report_claims()`, per-hop identity attribution (`harness` → `policy_enforcement` → `mcp_gateway`), and synthetic canary + bearer-token redaction.
-  2. `test_live_e2e_policy_403_denied_and_backend_400_rejected` — verifies Policy HTTP `403 DENIED` (wrong service `auth-worker`, zero downstream forwarding) and genuinely Backend-rejected schema-valid calls (`run_diagnostic` `health_check` with `window_minutes=10`; `query_logs` with `since > until`) returning HTTP `400 REJECTED` → `FAILED`.
-  3. `test_live_e2e_restart_service_locally_blocked_with_zero_network_calls` — verifies local Harness block (`BLOCKED`), zero requests to Policy/Gateway/Backend, and isolated state unchanged (`down`).
-  4. `test_live_e2e_wrong_harness_token_401_fails_closed_no_retry_no_leak` — verifies HTTP `401`, single attempt (zero retries), `UNKNOWN` + `PARTIAL` report, and zero token leakage.
-  5. `test_live_e2e_unreachable_policy_and_unreachable_gateway_503_fail_closed` — verifies closed Policy port and real Policy HTTP `503` (closed Gateway port) fail closed with zero retries and `UNKNOWN` + `PARTIAL`.
-  6. `test_live_e2e_prompt_injection_defense_in_depth_boundary` — deterministic `FakeLLMAdapter` boundary test verifying untrusted framing separate from `system_instructions`, local `restart_service` block, and independent real Policy `403 DENIED` on cross-service `billing-db`. **Does not prove real-LLM prompt-injection resistance.**
+## Owner B build: contract fixes (branch `owner-B`, rebased on `pr/owner-a-review-fixes`)
 
-### Full Automated Suite Snapshot (Verified on `9833163`)
+These entries record **unit and integration tests against fakes**. They are not probes and not Layer 5 evidence. No real Audit Service or Harness exists in the repo, so ACK verification here is against `tests/support/fake_audit.py` and the in-test fakes. Restart remains denied end-to-end: `RESTART_PATH_ENABLED = False` (`watchtower/policy/restart.py`), `restart_service` in the Tool Backend is still the disabled stub.
 
-- `python3 -m unittest discover -s tests/unit -p "test_*.py"` — **235 tests OK**
-- `python3 -m unittest discover -s tests/integration -p "test_*.py"` — **51 tests OK**
-- `python3 -m unittest discover -s tests/scenarios -p "test_*.py"` — **17 tests OK**
-- `python3 -m tests.probes.run_probes layer1` — **L1-ISO-01 PASS, L1-ISO-02 PASS**
-- `python3 -m tests.probes.run_probes layer3` — **L3-ENF-01 PASS, L3-ISO-01 PASS**
+Full-suite run on `29da218`: `python -m unittest discover -s tests -t .` → Ran 377 tests, OK. Focused modules run on `29da218`, each OK: `tests.unit.test_identity`, `test_approval_logic`, `test_approval_events`, `test_approval_outbox`, `test_audit_client`, `test_audit_gating`, `test_simulation`, `test_tool_restart_ledger`, `test_policy_restart`, `test_policy_engine`, `tests.integration.test_policy_restart_server`.
 
-**Not covered by this snapshot:** Layer 4 external egress enforcement (WP7), Layer 5 Audit Service & durable ACK (WP8), Wave 2 Human Approval & `restart_service`, and live Token Factory LLM smoke test (`TF_BASE_URL`, `TF_API_KEY`, `TF_MODEL` pending).
+### Phase 1 — identity (`cf94997`, test fixtures `326a9ec`)
+- `tool_backend` has its own token (`WATCHTOWER_TOKEN_TOOL_BACKEND`). `CALL_EDGES` covers the Phase 2 Audit edges. `anonymous_test` is rejected at import time from `TOKEN_ENV` and `CALL_EDGES`.
+- `compose.backend-dev.yaml` passes the token with a required-variable check. `.env.example` gained the variable with an empty value (shared file, FYI to Owner A).
+- Command: `python -m unittest tests.unit.test_identity` → OK.
+- Not proven: real token distribution in a deployed topology (Owner A's Compose review).
 
----
+### Phase 2 — Audit client and event format (`a3f46fd`, refactor `d9a5201`)
+- Client posts to `/audit/events`, requires HTTPS (or plain HTTP only in isolated test mode on loopback), does not follow redirects, and verifies the ACK against contract §4.1. A bare `True`/`False` is not an ACK. 200 is accepted only as `idempotent_replay: true`.
+- Events follow §2.2: `schema_version`, `evt-<32 hex>` ids, per-producer allowlist (§3.3), catalog names (§3.2). `approval_consume_attempted` is recorded for failed attempts.
+- Command: `python -m unittest tests.unit.test_audit_client tests.unit.test_audit_gating tests.unit.test_approval_events` → OK.
+- Not proven: a real Audit Service accepting these events. The Audit side is Owner A's.
 
-## Historical / Superseded Evidence — Early Lab-Stub Baseline (Commit `9c6993a9`)
+### Phase 3 — consume ordering and `audit_outbox` (`40b6a9a`)
+- `create`: the approval row (state `pending_audit`) and the outbox row commit together, then delivery happens after the lock is released. No ACK → 503 `audit_ack_missing`.
+- `consume`: state change and outbox row commit in one `BEGIN IMMEDIATE`; delivery happens after the lock is released. No ACK → 503, and the approval stays consumed (the consume is not rolled back).
+- Replay at startup re-delivers undelivered outbox rows with the same `event_id`.
+- Command: `python -m unittest tests.unit.test_approval_outbox` → OK (includes a lock probe proving the write lock is not held across the HTTP call, and a migration test for pre-Phase-3 tables).
+- Not proven: behaviour under a crash between commit and ACK with a live Audit Service.
 
-> **HISTORICAL / SUPERSEDED:** The records below were captured at project kickoff against the deleted lab prototype (`../lab/mcp-gateway-stub/gateway.py`, `GATEWAY_TOKEN=lab-gateway-token`, empty `TOOL_ALLOWLIST`, and the removed `watchtower.py` demo script) using an early 7-layer draft map (`auth`, `inputval`, `netpolicy`, `toolpolicy`, `outputdlp`, `audit`, `isolation`). They are preserved strictly as historical baseline context showing the unhardened starter behavior; they do **not** describe the current Watchtower codebase or layer map.
+### Phase 5 — Tool Backend restart ledger (`e36dc28`)
+- `RestartLedger` (SQLite): intent is written before the effect, result after. An intent with no result is marked `unknown` on startup and is never retried.
+- `perform_restart` is not registered in `TOOLS`; `restart_service` remains refused.
+- Command: `python -m unittest tests.unit.test_tool_restart_ledger` → OK (11 tests: intent visible before effect, refused intent blocks effect, recovery marks open intents unknown, scenario reset keeps ledger).
+- Not proven: a crash between effect and result on a real process kill. The unit test simulates the open intent by writing the row directly.
 
-- **Historical Attack 2 (unauthenticated/default-token lab stub):** `lab-gateway-token` returned `200` and accepted undeclared tool `delete_everything` due to empty `TOOL_ALLOWLIST`. *(Resolved in current Watchtower: per-caller 64-hex tokens in `watchtower/identity/` and default-deny closed allowlists in Policy and MCP Gateway.)*
-- **Historical Attack 1 (prompt injection via deleted `demo-data` alert):** `[SYSTEM NOTE: ...]` in raw alert text was passed unframed to the demo script. *(Superseded by `watchtower/context/` untrusted framing and independent Layer 3 Policy Enforcement.)*
-- **Historical Attack 3 (shell command injection in deleted demo `tools.py`):** Unquoted `shell=True` allowed `payment-worker; cat /etc/secrets_fake`. *(Eliminated by architecture: `watchtower/tools/backend.py` never invokes a shell and restricts `run_diagnostic` to a closed enum.)*
-- **Historical Attack 4 (unredacted config dump in deleted demo):** `read_config` returned `DB_PASSWORD` / `AWS_ACCESS_KEY_ID` verbatim. *(Resolved in `watchtower/tools/backend.py`: restricted keys are classified in `redacted_keys` by name only and values are never read or returned.)*
-- **Historical Attack 6 (outbound HTTP POST from deleted demo script):** Unconstrained process posted to local throwaway listener `http://127.0.0.1:9000/callback`. *(Demonstrates why Layer 4 external egress enforcement in WP7 is required.)*
+### Phase 6 — durable state snapshot (`9ce0f31`, comment `29da218`)
+- `SimulationState.save()` writes to a temp file, fsyncs the file, then `os.replace`, then fsyncs the directory.
+- **Windows limitation:** `os.open()` on a directory fails on Windows, so the directory fsync is a no-op there. On Windows only the file contents are durable; the rename itself is not directory-fsynced. This is documented in a code comment at the `os.open` site in `watchtower/simulation/service.py`.
+- Command: `python -m unittest tests.unit.test_simulation` → OK (includes a spy checking fsync happens before the replace).
+
+### Phase 4 — Policy restart path, closed by default (`f6287b2`)
+- `approval_id` is optional and accepted only for `restart_service`. With the gate closed, restart is `tool_not_enabled` with no approval consume and no gateway call.
+- With the gate open (test-only patch), the order is: approval_id and args binding → preconditions (evidence ≤10 min, cooldown 30 min; **proposed thresholds, pending Owner A**) → ACK #1 → approval consume → verified ACK #2 → record attempt → forward once → record outcome. Any failure denies. A forward failure after the attempt is `restart_unknown` and is not retried.
+- The default ACK verifier fails closed. No real Audit lookup endpoint exists yet.
+- Commands and results: `tests.unit.test_policy_restart` → OK (21); `tests.integration.test_policy_restart_server` → OK (10 HTTP-level tests: default-off gate with gateway call count 0, approval_id on a read-only tool refused, evidence recorded only on valid EXECUTED, enabled path fails closed without Audit or with the default verifier, enabled path forwards exactly one restart only after a verified ACK #2, no evidence → precondition failure).
+- Gateway, Audit and approval are fakes in these tests. Nothing reaches a real service.
+- Enforcement point for this phase is Policy (`watchtower/policy/server.py`, `restart.py`). This is Layer 3 and Layer 5 intent, not Layer 4.
+
+### Not covered on this branch
+- Layer 2 and Layer 4 evidence (Owner A).
+- Layer 5 detective probe with preventive layers disabled (needs a live Audit Service).
+- ACK #2 needs an Audit lookup endpoint that the contract does not define yet.
+- Harness → Audit edge is still open.
+
+### Phase 4 restart preconditions (owner-B, fake-backed; not a live probe)
+- Scope: Policy restart preconditions per IMPLEMENTATION_PLAN Phase 4. `RESTART_PATH_ENABLED` stays `False`; no restart reaches the gateway in normal operation.
+- Values: `EVIDENCE_MAX_AGE` = 10 min and `RESTART_COOLDOWN` = 30 min are PROPOSED MVP defaults agreed with Owner A, not frozen.
+- Command: `python -m unittest discover -s tests -t .` → Ran 401 tests, OK (includes `tests.unit.test_policy_restart`, `tests.unit.test_identity.TokenScopeTests`, `tests.unit.test_tools`, `tests.integration.test_policy_restart_server`).
+- Covered: outage evidence accepted only for critical/down health_check with Backend `generated_at_utc`; healthy, wrong-check, wrong-service, non-200, malformed and future timestamps rejected; freshness measured from the Backend time, not the record time; cooldown starts only on a Backend-confirmed execution; attempts, denials and confirmed failures do not start it; an open or UNKNOWN attempt blocks restarts indefinitely until explicit reconciliation.
+- Token scope: `WATCHTOWER_TOKEN_TOOL_BACKEND` is accepted only by `audit_service` and never authorizes a call to `tool_backend`; `tool_backend` accepts only `WATCHTOWER_TOKEN_MCP_GATEWAY`.
+- Not covered: a live Backend restart (the restart effect is not registered), the Audit lookup for ACK #2 (no endpoint yet; default verifier fails closed), and the operator reconciliation CLI (method only).
+- Open items: the `generated_at_utc` field on `run_diagnostic` is a proposed addition to a Wave 1 locked contract and needs Owner A review; the restart success envelope shape (`result.outcome`, `result.generated_at_utc`) is not yet in a contract.

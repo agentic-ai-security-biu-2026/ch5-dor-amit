@@ -136,9 +136,21 @@ These are isolated synthetic test modes only. Both require `WATCHTOWER_TEST_MODE
 - **`tool_policy` disabled** (`WATCHTOWER_SCOPED_DISABLE_TOOL_POLICY=1`): Policy skips steps 5–10 above and only checks shape. Allowed calls are forwarded with `reason_code: tool_policy_disabled_test`. Layer 1 and Layer 5 are not affected. The gateway and Tool Backend still enforce their own checks, so `restart_service` is still refused (403 `tool_disabled`, `outcome: DENIED`). The probe `L3-ISO-01` records this.
 - Any other disabled layer on Policy (for example `input_trust` or `audit`) is refused at startup.
 
+## Sensitive-action extension (Owner B Phase 4, proposed; pending Owner A review)
+
+Not part of the frozen Wave 1 contract above. Recorded here so the implementation is reviewable.
+
+- **`approval_id`** is an optional top-level request field. It is accepted only for `restart_service`; on any other tool it is `invalid_argument`. Format `apr-<32 hex>`. Malformed values are `invalid_argument`.
+- **Restart with the gate closed** (`RESTART_PATH_ENABLED = False`): `tool_not_enabled`, no approval consume, no gateway call.
+- **Restart with the gate open** (test-only patch): Policy runs, in order: approval_id format and args binding; preconditions; durable ACK #1 for `restart_authorization_intent`; approval consume; verified durable ACK #2; record attempt; forward to the gateway exactly once; record outcome. Any failure denies with 403. A forward that fails or times out after the attempt is recorded is `restart_unknown` and is never retried automatically.
+- **Preconditions (proposed thresholds, for Owner A to confirm):** diagnostic evidence for the same `incident_id` and `service` must exist and be at most **10 minutes** old, which is `EVIDENCE_MAX_AGE`; and no restart may have started for `payment-worker` in the last **30 minutes**, which is `RESTART_COOLDOWN`.
+- **Evidence** is recorded by Policy when `run_diagnostic` returns a valid success (`outcome: EXECUTED`). Evidence is stored in Policy's local SQLite state (`POLICY_STATE_DB`). Policy's state file is never committed.
+- **Fail closed:** no Audit client, no approval client, or an ACK #2 that cannot be verified each deny. The default ACK verifier always fails closed until a real Audit lookup endpoint exists.
+
 ## Known gaps in this build
 
-- Restart approval, preconditions, durable Audit ACK and Audit event emission are not implemented. Policy's decision is not recorded anywhere durable.
+- Restart path (Owner B Phase 4, proposed, pending Owner A review): implemented behind the constant `RESTART_PATH_ENABLED = False` in `watchtower/policy/restart.py`. With the constant False (the shipped value) `restart_service` is always `tool_not_enabled`. The gate is not configurable at runtime.
+- Policy's own decisions are recorded to the Audit Service with a verified durable ACK only on the restart path. Read-only decisions are not yet audited in this build.
 - `incident_id` is not checked against trusted Harness state (no Harness yet).
 - Layer 4 is not enforced: a direct Harness → gateway route is not blocked by the network until WP7.
 - Harness is not built. The Harness token exists but no Harness process uses it yet.

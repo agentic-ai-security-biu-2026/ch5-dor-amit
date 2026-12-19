@@ -87,6 +87,7 @@ Result:
 | `status` | string | `ok`, `warning`, or `critical`. |
 | `result` | object | Check-specific values (below). |
 | `thresholds` | object | Thresholds used to set `status`. |
+| `generated_at_utc` | string | **Proposed addition (pending Owner A review; this is a change to a Wave 1 locked contract).** `YYYY-MM-DDTHH:MM:SSZ`, stamped by the Tool Backend when the diagnostic runs. Policy Enforcement uses it for restart-evidence freshness, not any caller-supplied time. |
 | `anomalies` | array of strings | Human-readable findings; empty when none. |
 
 Check-specific results (thresholds are final):

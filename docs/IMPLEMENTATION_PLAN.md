@@ -459,6 +459,24 @@ Tasks:
 - Keep all investigation/tool/LLM/time budgets enforced by Harness.
 - Integrate components frequently through small reviewed changes; avoid a late integration branch.
 
+#### Restart precondition semantics (Layer 3, Phase 4)
+
+Implemented in `watchtower/policy/restart.py` and `watchtower/policy/state.py`. All values below are **PROPOSED MVP DEFAULTS**, agreed for the lab with Owner A. They are **not frozen** and may change in review.
+
+- **Diagnostic validity (outage evidence).** A `run_diagnostic` result counts only if all of these hold:
+  - the request asked for `check = health_check` for `service = payment-worker`;
+  - the Backend answered 200 with `ok = true`;
+  - the result has `check = health_check`, `status = critical`, and `result.service_status = down`;
+  - the Backend stamped a well-formed `generated_at_utc` (strict `YYYY-MM-DDTHH:MM:SSZ`).
+  Policy records the evidence under its own `execution_id`, bound to the trusted `incident_id` and service. A restart may cite only a record whose three fields all match. Nothing from the LLM, the Harness, or alert text can supply or change these facts.
+- **Freshness.** Age is measured from the Backend-generated `generated_at_utc`, never from Policy's record time. Maximum age: `EVIDENCE_MAX_AGE = 10 minutes` (PROPOSED). A timestamp in the future is denied.
+- **Cooldown.** `RESTART_COOLDOWN = 30 minutes` (PROPOSED). It starts only when the Backend confirms the restart **executed**, and it is anchored to the Backend's completion time. It does **not** start on an attempt, on a denial (`NOT_EXECUTED`), or on a confirmed failure (`CONFIRMED_FAILED`).
+- **Outcome classification.** A 200 counts as confirmed only with `result.outcome` of `executed` or `failed` plus a well-formed `result.generated_at_utc`. A 4xx is `NOT_EXECUTED`. Any other response, timeout, exception, or crash mid-forward is `UNKNOWN`. An attempt row with no recorded outcome is also `UNKNOWN`.
+- **UNKNOWN blocks indefinitely.** Any effective `UNKNOWN` outcome for the service blocks every restart. The 30-minute cooldown timer never clears it. The block lifts only when an operator reconciles the attempt (`PolicyState.reconcile`) against a read-only Backend check. That call is operator-only and is not on the request path. No automatic retry is ever made.
+- **Ordering.** Preconditions (UNKNOWN block, evidence, cooldown) run before ACK #1. Nothing is forwarded to the gateway unless every step passes.
+
+Gating: `RESTART_PATH_ENABLED` remains `False`. This section does not enable `restart_service`.
+
 Exit criteria:
 - Four scenarios run repeatably from reset.
 - LLM can choose only permitted follow-up checks.

@@ -19,21 +19,35 @@ ANONYMOUS_TEST_IDENTITY = "anonymous_test"
 BEARER_PREFIX = "Bearer "
 TOKEN_RE = re.compile(r"[0-9a-f]{64}")
 
-# Named identity -> env var that holds its token. tool_backend has no outbound call and no token.
+# Named identity -> env var that holds its token. Every service identity that calls another
+# service (or Audit) has its own token; tool_backend needs one because it emits Audit events.
 TOKEN_ENV: Mapping[str, str] = MappingProxyType({
     "harness": "WATCHTOWER_TOKEN_HARNESS",
     "policy_enforcement": "WATCHTOWER_TOKEN_POLICY_ENFORCEMENT",
     "mcp_gateway": "WATCHTOWER_TOKEN_MCP_GATEWAY",
+    "tool_backend": "WATCHTOWER_TOKEN_TOOL_BACKEND",
     "oncall_engineer": "WATCHTOWER_TOKEN_ONCALL_ENGINEER",
+    "approval_interface": "WATCHTOWER_TOKEN_APPROVAL_INTERFACE",
 })
 
 # Caller identity -> receivers it may call (identity_contract.md, "Allowed call edges").
+# audit_service is the Layer 5 receiver. Which event types each caller may submit is enforced
+# by the Audit Service itself (audit contract section 3.3), not here.
 CALL_EDGES: Mapping[str, tuple[str, ...]] = MappingProxyType({
     "harness": ("policy_enforcement",),
-    "policy_enforcement": ("mcp_gateway",),
-    "mcp_gateway": ("tool_backend",),
+    "policy_enforcement": ("mcp_gateway", "approval_interface", "audit_service"),
+    "mcp_gateway": ("tool_backend", "audit_service"),
+    "tool_backend": ("audit_service",),
     "oncall_engineer": ("approval_interface",),
+    "approval_interface": ("audit_service",),
 })
+
+# anonymous_test is produced ONLY by identity-disabled test mode at a receiver (Inbound.identify).
+# It is never a configured identity: it has no token and no call edge. Checked at import time so
+# a future edit cannot make it both anonymous and authorized.
+if ANONYMOUS_TEST_IDENTITY in TOKEN_ENV or ANONYMOUS_TEST_IDENTITY in CALL_EDGES or any(
+        ANONYMOUS_TEST_IDENTITY in receivers for receivers in CALL_EDGES.values()):
+    raise RuntimeError("anonymous_test must not be a configured identity")
 
 # Toggles this build actually implements. tool_policy is in scope only for policy_enforcement
 # (scope is enforced by load_service_toggles). Any other disabled layer is refused at startup.
@@ -94,7 +108,7 @@ def build_inbound(receiver: str, env: Mapping[str, str], identity_disabled: bool
         table[token] = caller
         loaded.append(token)
     outbound = None
-    if receiver in CALL_EDGES:
+    if receiver in CALL_EDGES:  # this service makes outbound calls, so it needs its own token
         outbound = load_token(receiver, env)
         loaded.append(outbound)
     if len(set(loaded)) != len(loaded):

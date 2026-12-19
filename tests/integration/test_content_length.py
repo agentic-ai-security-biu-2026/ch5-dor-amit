@@ -17,6 +17,7 @@ from watchtower.simulation.service import SimulationState
 from watchtower.tools.server import create_server as create_backend, load_config as load_backend
 
 MCP = secrets.token_hex(32)
+BACKEND = secrets.token_hex(32)  # tool_backend's own identity token
 POLICY = secrets.token_hex(32)
 HARNESS = secrets.token_hex(32)
 
@@ -95,7 +96,7 @@ class ServersRejectBadLengthTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls._tmp = tempfile.TemporaryDirectory()
         state = SimulationState(Path(cls._tmp.name) / "state.json")
-        cls.backend = create_backend(load_backend({"WATCHTOWER_TOKEN_MCP_GATEWAY": MCP}), state, "127.0.0.1", 0)
+        cls.backend = create_backend(load_backend({"WATCHTOWER_TOKEN_MCP_GATEWAY": MCP, "WATCHTOWER_TOKEN_TOOL_BACKEND": BACKEND}), state, "127.0.0.1", 0)
         cls.gateway = create_gateway(load_gw({"WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": POLICY,
                                               "WATCHTOWER_TOKEN_MCP_GATEWAY": MCP,
                                               "TOOL_BACKEND_URL": f"http://127.0.0.1:{cls.backend.server_address[1]}"}),

@@ -15,7 +15,7 @@ ACK, all verified (Wave 2).
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Callable
 
 from watchtower.simulation.service import SERVICE_NAME, STATUS_DOWN, SimulationState, VALID_LEVELS
@@ -152,6 +152,14 @@ def query_logs(args: dict, state: SimulationState) -> dict:
 
 
 def run_diagnostic(args: dict, state: SimulationState) -> dict:
+    """Run one diagnostic. The Backend stamps generated_at_utc itself: Policy's freshness check for
+    restart evidence (restart.py) reads this value, never a caller- or LLM-supplied time."""
+    out = _run_diagnostic_checks(args, state)
+    out["generated_at_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return out
+
+
+def _run_diagnostic_checks(args: dict, state: SimulationState) -> dict:
     _check_fields(args, {"service", "check"}, {"window_minutes"})
     _check_service(args)
     check = args["check"]

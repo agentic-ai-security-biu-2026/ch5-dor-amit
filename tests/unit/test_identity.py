@@ -14,6 +14,7 @@ import unittest
 from watchtower.identity import __main__ as identity_cli
 from watchtower.identity.registry import (
     ANONYMOUS_TEST_IDENTITY,
+    CALL_EDGES,
     TOKEN_ENV,
     IdentityConfigError,
     Inbound,
@@ -85,8 +86,15 @@ class ReceiverTableTests(unittest.TestCase):
         self.assertEqual(callers_of("policy_enforcement"), ("harness",))
         self.assertEqual(callers_of("mcp_gateway"), ("policy_enforcement",))
         self.assertEqual(callers_of("tool_backend"), ("mcp_gateway",))
-        self.assertEqual(callers_of("approval_interface"), ("oncall_engineer",))
+        self.assertEqual(set(callers_of("approval_interface")), {"oncall_engineer", "policy_enforcement"})
         self.assertEqual(callers_of("harness"), ())
+
+    def test_audit_callers_are_the_four_service_producers(self) -> None:
+        # Layer 5 edges (Phase 1). harness -> audit_service is NOT added here: it is an open item
+        # for Owner A's allowlist (audit contract 3.2/3.3), not a registry decision.
+        self.assertEqual(set(callers_of("audit_service")),
+                         {"policy_enforcement", "mcp_gateway", "tool_backend", "approval_interface"})
+        self.assertEqual(set(CALL_EDGES["tool_backend"]), {"audit_service"})
 
     def test_gateway_loads_inbound_policy_and_outbound_own_token(self) -> None:
         env = {"WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": A, "WATCHTOWER_TOKEN_MCP_GATEWAY": B}
@@ -95,10 +103,16 @@ class ReceiverTableTests(unittest.TestCase):
         self.assertIsNone(inbound.identify(f"Bearer {B}"))
         self.assertEqual(outbound, B)
 
-    def test_tool_backend_has_no_outbound_token(self) -> None:
-        inbound, outbound = build_inbound("tool_backend", {"WATCHTOWER_TOKEN_MCP_GATEWAY": A}, False)
-        self.assertIsNone(outbound)
+    def test_tool_backend_has_inbound_gateway_and_outbound_own_token(self) -> None:
+        env = {"WATCHTOWER_TOKEN_MCP_GATEWAY": A, "WATCHTOWER_TOKEN_TOOL_BACKEND": B}
+        inbound, outbound = build_inbound("tool_backend", env, False)
         self.assertEqual(inbound.identify(f"Bearer {A}"), "mcp_gateway")
+        self.assertIsNone(inbound.identify(f"Bearer {B}"))  # its own token is not an inbound credential
+        self.assertEqual(outbound, B)
+
+    def test_tool_backend_without_its_own_token_is_a_startup_error(self) -> None:
+        with self.assertRaises(IdentityConfigError):
+            build_inbound("tool_backend", {"WATCHTOWER_TOKEN_MCP_GATEWAY": A}, False)
 
     def test_identity_tokens_must_be_pairwise_distinct(self) -> None:
         env = {"WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": A, "WATCHTOWER_TOKEN_MCP_GATEWAY": A}
@@ -107,16 +121,59 @@ class ReceiverTableTests(unittest.TestCase):
 
     def test_missing_inbound_token_is_a_startup_error(self) -> None:
         with self.assertRaises(IdentityConfigError):
-            build_inbound("tool_backend", {}, identity_disabled=False)
+            build_inbound("tool_backend", {"WATCHTOWER_TOKEN_TOOL_BACKEND": B}, identity_disabled=False)
 
     def test_identity_disabled_needs_no_inbound_tokens(self) -> None:
-        inbound, outbound = build_inbound("tool_backend", {}, identity_disabled=True)
+        inbound, outbound = build_inbound("tool_backend", {"WATCHTOWER_TOKEN_TOOL_BACKEND": B},
+                                          identity_disabled=True)
         self.assertTrue(inbound.disabled)
-        self.assertIsNone(outbound)
+        self.assertEqual(outbound, B)
+
+    def test_anonymous_identity_is_never_a_configured_identity(self) -> None:
+        from watchtower.identity import registry
+        self.assertNotIn(ANONYMOUS_TEST_IDENTITY, registry.TOKEN_ENV)
+        self.assertNotIn(ANONYMOUS_TEST_IDENTITY, registry.CALL_EDGES)
+        for receivers in registry.CALL_EDGES.values():
+            self.assertNotIn(ANONYMOUS_TEST_IDENTITY, receivers)
 
     def test_identity_disabled_still_requires_outbound_token(self) -> None:
         with self.assertRaises(IdentityConfigError):
             build_inbound("mcp_gateway", {}, identity_disabled=True)
+
+
+class TokenScopeTests(unittest.TestCase):
+    """Who may present each token (identity_contract.md, 'Token scope'). Checked against the real registry."""
+
+    def setUp(self) -> None:
+        self.env = {name: secrets.token_hex(32) for name in TOKEN_ENV.values()}
+        self.tool_backend_token = self.env["WATCHTOWER_TOKEN_TOOL_BACKEND"]
+        self.gateway_token = self.env["WATCHTOWER_TOKEN_MCP_GATEWAY"]
+
+    def table(self, receiver: str) -> dict:
+        inbound, _ = build_inbound(receiver, self.env, identity_disabled=False)
+        return dict(inbound.table)
+
+    def test_mcp_gateway_is_the_only_caller_tool_backend_accepts(self) -> None:
+        self.assertEqual(self.table("tool_backend"), {self.gateway_token: "mcp_gateway"})
+
+    def test_tool_backend_token_never_authorizes_a_call_to_tool_backend(self) -> None:
+        inbound, _ = build_inbound("tool_backend", self.env, identity_disabled=False)
+        self.assertIsNone(inbound.identify(f"Bearer {self.tool_backend_token}"))
+        self.assertEqual(inbound.identify(f"Bearer {self.gateway_token}"), "mcp_gateway")
+
+    def test_tool_backend_token_is_accepted_only_by_audit_service(self) -> None:
+        receivers = {receiver for receivers in CALL_EDGES.values() for receiver in receivers}
+        accepting = {r for r in receivers if self.tool_backend_token in self.table(r)}
+        self.assertEqual(accepting, {"audit_service"})
+        self.assertIn(self.tool_backend_token, self.table("audit_service"))
+
+    def test_tool_backend_token_is_outbound_only_from_tool_backend(self) -> None:
+        _, outbound = build_inbound("tool_backend", self.env, identity_disabled=False)
+        self.assertEqual(outbound, self.tool_backend_token)
+        for receiver in CALL_EDGES:
+            if receiver != "tool_backend":
+                _, other = build_inbound(receiver, self.env, identity_disabled=False)
+                self.assertNotEqual(other, self.tool_backend_token)
 
 
 class StartupToggleTests(unittest.TestCase):
