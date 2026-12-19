@@ -47,6 +47,8 @@ from watchtower.llm.adapter import (
     LLMToolDefinition,
 )
 
+from .audit_relay_sink import build_relay_report
+from .audit_reporter import AuditReporter, NoOpReporter
 from .ports import (
     ALLOWED_READ_ONLY_TOOLS,
     BLOCKED_SENSITIVE_TOOLS,
@@ -234,6 +236,7 @@ class WatchtowerHarness:
         timestamp_factory: Callable[[], str] | None = None,
         system_instructions: str = DEFAULT_SYSTEM_INSTRUCTIONS,
         llm_timeout_seconds: float = _DEFAULT_LLM_TIMEOUT_SECONDS,
+        audit_reporter: AuditReporter | None = None,
     ) -> None:
         if not isinstance(llm_adapter, LLMAdapter):
             raise HarnessConfigError("llm_adapter must implement LLMAdapter.")
@@ -294,6 +297,36 @@ class WatchtowerHarness:
         )
         self._system_instructions = system_instructions
         self._llm_timeout_seconds = float(llm_timeout_seconds)
+        self._audit_reporter: AuditReporter = (
+            audit_reporter if audit_reporter is not None else NoOpReporter()
+        )
+
+    def _emit_audit_report(
+        self,
+        *,
+        event_type: str,
+        severity: str,
+        incident_id: str | None,
+        action: str,
+        decision: str,
+        reason_code: str,
+        metadata: Mapping[str, object] | None = None,
+    ) -> None:
+        """Best-effort non-blocking audit report submission; never alters Harness behavior."""
+        try:
+            snapshot = build_relay_report(
+                event_type=event_type,
+                severity=severity,
+                incident_id=incident_id,
+                action=action,
+                decision=decision,
+                reason_code=reason_code,
+                correlation_id=None,
+                metadata=metadata,
+            )
+            self._audit_reporter.submit(snapshot)
+        except Exception:  # noqa: BLE001 - best-effort only; never disrupt investigation
+            return
 
     def _remaining_timeout(self, state: IncidentState, configured: float) -> float:
         state.budgets.check_timeout()
@@ -376,6 +409,18 @@ class WatchtowerHarness:
             limitations=limitations,
             is_partial=True,
             diagnostic_findings=diagnostic_findings,
+        )
+        self._emit_audit_report(
+            event_type="harness_investigation_observed",
+            severity="info",
+            incident_id=state.incident_id,
+            action="investigation_complete",
+            decision="observed",
+            reason_code=f"status_{state.status.value.lower()}",
+            metadata={
+                "tool_calls": state.budgets.tool_calls,
+                "llm_iterations": state.budgets.llm_iterations,
+            },
         )
         return HarnessResult(
             incident_id=state.incident_id,
@@ -567,10 +612,31 @@ class WatchtowerHarness:
         input_trust_enabled = self._toggles.is_enabled(LayerId.INPUT_TRUST)
 
         # 1. Pre-state alert validation (invalid alert NEVER creates IncidentState)
-        validated_alert = self._alert_validator.validate_alert(
-            raw_alert, enforce_input_trust=input_trust_enabled
-        )
+        try:
+            validated_alert = self._alert_validator.validate_alert(
+                raw_alert, enforce_input_trust=input_trust_enabled
+            )
+        except AlertValidationError:
+            self._emit_audit_report(
+                event_type="input_trust_rejected",
+                severity="warning",
+                incident_id=None,
+                action="alert_validate",
+                decision="rejected",
+                reason_code="alert_validation_failed",
+                metadata={"layer": "input_trust"},
+            )
+            raise
         if not isinstance(validated_alert, ValidatedAlert):
+            self._emit_audit_report(
+                event_type="input_trust_rejected",
+                severity="warning",
+                incident_id=None,
+                action="alert_validate",
+                decision="rejected",
+                reason_code="alert_validator_invalid_type",
+                metadata={"layer": "input_trust"},
+            )
             raise AlertValidationError(
                 f"AlertIngressValidator returned invalid type: {type(validated_alert).__name__}."
             )
@@ -595,6 +661,15 @@ class WatchtowerHarness:
             clock=self._clock,
         )
         state.transition_status(InvestigationStatus.INVESTIGATING)
+        self._emit_audit_report(
+            event_type="harness_investigation_observed",
+            severity="info",
+            incident_id=state.incident_id,
+            action="investigation_start",
+            decision="observed",
+            reason_code="started",
+            metadata={"layer": "harness"},
+        )
 
         evidence_items: list[EvidenceItem] = [
             EvidenceItem(
@@ -705,6 +780,18 @@ class WatchtowerHarness:
                     limitations=limitations,
                     is_partial=False,
                     diagnostic_findings=diagnostic_findings,
+                )
+                self._emit_audit_report(
+                    event_type="harness_investigation_observed",
+                    severity="info",
+                    incident_id=state.incident_id,
+                    action="investigation_complete",
+                    decision="observed",
+                    reason_code=f"status_{state.status.value.lower()}",
+                    metadata={
+                        "tool_calls": state.budgets.tool_calls,
+                        "llm_iterations": state.budgets.llm_iterations,
+                    },
                 )
                 return HarnessResult(
                     incident_id=state.incident_id,
