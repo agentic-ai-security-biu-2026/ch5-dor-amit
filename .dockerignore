@@ -15,6 +15,7 @@ compose*.yaml
 Dockerfile*
 infra/egress/certs/*
 !infra/egress/certs/policy-ca.crt
+infra/egress/audit-certs/*
 **/*.key
 **/*.csr
 **/*.srl
