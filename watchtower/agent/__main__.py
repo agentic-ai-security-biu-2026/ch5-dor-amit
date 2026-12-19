@@ -40,6 +40,7 @@ from watchtower.agent import (
     get_read_only_tool_definitions,
     verify_report_claims,
 )
+from watchtower.common.redaction import redact_output
 from watchtower.context import ContractAlertValidator
 from watchtower.contracts import ToggleConfigError, load_service_toggles
 from watchtower.llm import (
@@ -306,7 +307,8 @@ def main(
             ],
         },
     }
-    out_stream.write(json.dumps(output, indent=2, sort_keys=True) + "\n")
+    # Layer 6 (output redaction) at the only stdout emission point. Identifier fields are not changed.
+    out_stream.write(json.dumps(redact_output(output), indent=2, sort_keys=True) + "\n")
     return EXIT_OK if result.status == InvestigationStatus.COMPLETED else EXIT_FAILURE
 
 

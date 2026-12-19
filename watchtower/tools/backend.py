@@ -18,6 +18,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from watchtower.common.redaction import redact_output
 from watchtower.simulation.service import SERVICE_NAME, STATUS_DOWN, SimulationState, VALID_LEVELS
 
 # --- Error model --------------------------------------------------------------
@@ -294,6 +295,8 @@ def execute(payload: Any, state: SimulationState) -> tuple[int, dict]:
         return _error_envelope(tool, err.code, err.message, err.retryable)
     except Exception:  # noqa: BLE001 - never leak internals to callers
         return _error_envelope(tool, "internal_error", "internal error", False)
+    # Layer 6 (output redaction): secret-shaped values never leave the backend. IDs are not changed.
+    result = redact_output(result)
     return 200, {"ok": True, "tool": tool, "result": result}
 
 
