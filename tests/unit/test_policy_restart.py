@@ -108,7 +108,7 @@ class FakeReceipts:
                    "ack_id": "ack-" + "1" * 32, "payload_sha256": "3" * 64, "persisted_at_utc": iso(NOW),
                    "event_type": "approval_consumed", "authenticated_source": "approval_interface",
                    "correlation_id": APR, "approval_id": APR, "call_id": body["call_id"],
-                   "action_binding": binding_for(body["args"])}
+                   "incident_id": body["incident_id"], "action_binding": binding_for(body["args"])}
         receipt.update(self.tamper)
         return receipt
 
@@ -402,6 +402,8 @@ class RestartTests(unittest.TestCase):
             ("correlation_id", "apr-" + "c" * 32),
             ("approval_id", "apr-" + "c" * 32),
             ("call_id", "call-other"),
+            ("incident_id", "inc-" + "f" * 12),   # F1: receipt names a different incident than Policy's
+            ("incident_id", None),                 # F1: receipt without incident_id
             ("action_binding", "0" * 64),
             ("action_binding", binding_for({**ARGS, "reason": "something else"})),
             ("event_id", "evt-" + "9" * 32),
@@ -419,6 +421,21 @@ class RestartTests(unittest.TestCase):
                 self.forward.calls.clear()
                 self.assert_denied(authorize_restart(self.payload(), self.deps()), "audit_ack_missing")
                 self.receipts.tamper = {}
+
+    def test_f1_receipt_incident_must_equal_policy_trusted_incident_and_nothing_is_forwarded(self) -> None:
+        # Audit contract Rev 4 §4.2 check 6: the receipt's incident_id is compared with Policy's own incident.
+        # A receipt that is otherwise a perfect match but names another incident must not allow the restart.
+        self.fresh_state()
+        self.receipts.tamper = {"incident_id": "inc-" + "e" * 12}
+        self.forward.calls.clear()
+        self.assert_denied(authorize_restart(self.payload(), self.deps()), "audit_ack_missing")
+        self.assertEqual(self.forward.calls, [])
+        self.receipts.tamper = {}
+        self.fresh_state()
+        self.forward.calls.clear()
+        status, _body, decision, _reason = authorize_restart(self.payload(), self.deps())
+        self.assertEqual(decision, "allow")
+        self.assertEqual(len(self.forward.calls), 1)
 
     def test_a_receipt_that_is_not_found_denies(self) -> None:
         self.receipts.missing = True

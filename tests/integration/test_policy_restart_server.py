@@ -83,6 +83,7 @@ class FakeReceipts:
                 "ack_id": "ack-" + "1" * 32, "payload_sha256": "3" * 64, "persisted_at_utc": "2026-12-18T12:00:00Z",
                 "event_type": "approval_consumed", "authenticated_source": "approval_interface",
                 "correlation_id": APR, "approval_id": APR, "call_id": body["call_id"],
+                "incident_id": body["incident_id"],  # F1: Audit Schema 4 names the incident; Policy checks it
                 "action_binding": restart_path.binding_for(body["args"])}
 
 
