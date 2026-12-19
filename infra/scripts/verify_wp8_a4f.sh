@@ -17,6 +17,7 @@ elif [[ -n "${1:-}" ]]; then
   exit 2
 fi
 
+EXPECTED_LOCAL_POLICY_SHA256="24f9fc19b9f21e0219f122846c13f9f5ea634ef4721449d5253c972397be1030"
 EXPECTED_WP7_POLICY_HASH_PREFIX="d0be05ea"
 POLICY_TLS_NGINX_CONF="infra/egress/policy-tls-nginx.conf"
 POLICY_CA_FILE="infra/egress/certs/policy-ca.crt"
@@ -46,42 +47,67 @@ for svc in watchtower-audit watchtower-audit-tls; do
   fi
   CNAME="$(docker inspect -f '{{.Name}}' "$CID" | sed 's#^/##')"
   PORTS="$(docker inspect -f '{{json .NetworkSettings.Ports}}' "$CID")"
-  if [[ "$PORTS" == "{}" || "$PORTS" == *":null"* ]]; then
+  if PORTS_JSON="$PORTS" python3 -c '
+import json, os, sys
+data = json.loads(os.environ["PORTS_JSON"] or "null")
+if not isinstance(data, dict):
+    sys.exit(1)
+published = {port: bindings for port, bindings in data.items() if bindings}
+if published:
+    print(json.dumps(published), file=sys.stderr)
+    sys.exit(1)
+'; then
     pass "$CNAME ($svc) has no host-published ports"
   else
     fail "$CNAME ($svc) exposes host ports: $PORTS"
   fi
 done
 
-INGRESS_MEMBERS="$(docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' watchtower_wt_audit_ingress)"
-for m in $INGRESS_MEMBERS; do
-  case "$m" in
-    watchtower-audit-tls|watchtower-policy|watchtower-mcp-gateway|watchtower-tool-backend|watchtower-approval|\
-    watchtower-watchtower-audit-tls-1|watchtower-watchtower-policy-1|watchtower-watchtower-mcp-gateway-1|watchtower-watchtower-tool-backend-1|watchtower-watchtower-approval-1) ;;
-    *) fail "unexpected container on watchtower_wt_audit_ingress: $m" ;;
-  esac
-done
-pass "watchtower_wt_audit_ingress contains only authorized producers: $INGRESS_MEMBERS"
+assert_exact_network_members() {
+  local network="$1"
+  shift
+  local expected actual
+  expected="$(printf '%s\n' "$@" | sort | tr '\n' ' ' | sed 's/ $//')"
+  actual="$(docker network inspect -f '{{range .Containers}}{{.Name}}{{"\n"}}{{end}}' "$network" | sed '/^$/d' | sort | tr '\n' ' ' | sed 's/ $//')"
+  if [[ "$actual" != "$expected" ]]; then
+    fail "$network membership mismatch: expected=[$expected] actual=[$actual]"
+  fi
+  pass "$network has exact expected members: $actual"
+}
 
-LINK_MEMBERS="$(docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' watchtower_wt_audit_link)"
-for m in $LINK_MEMBERS; do
-  case "$m" in
-    watchtower-audit-tls|watchtower-audit|\
-    watchtower-watchtower-audit-tls-1|watchtower-watchtower-audit-1) ;;
-    *) fail "unexpected container on watchtower_wt_audit_link: $m" ;;
-  esac
-done
-pass "watchtower_wt_audit_link contains only Audit TLS & Audit backend: $LINK_MEMBERS"
+assert_exact_network_members watchtower_wt_audit_ingress \
+  watchtower-watchtower-approval-1 \
+  watchtower-watchtower-mcp-gateway-1 \
+  watchtower-watchtower-tool-backend-1 \
+  watchtower-watchtower-policy-1 \
+  watchtower-watchtower-audit-tls-1
+
+assert_exact_network_members watchtower_wt_audit_link \
+  watchtower-watchtower-audit-1 \
+  watchtower-watchtower-audit-tls-1
 
 echo "=== 3. OpenShell Harness policy & Audit isolation check ==="
-echo "Local ${HARNESS_POLICY_FILE} SHA-256: $(sha256sum "$HARNESS_POLICY_FILE" | awk '{print $1}')"
+LOCAL_POLICY_SHA256="$(sha256sum "$HARNESS_POLICY_FILE" | awk '{print $1}')"
+echo "Local ${HARNESS_POLICY_FILE} SHA-256: ${LOCAL_POLICY_SHA256}"
+if [[ "$LOCAL_POLICY_SHA256" != "$EXPECTED_LOCAL_POLICY_SHA256" ]]; then
+  fail "local ${HARNESS_POLICY_FILE} SHA-256 mismatch: expected=${EXPECTED_LOCAL_POLICY_SHA256} actual=${LOCAL_POLICY_SHA256}"
+fi
+pass "local ${HARNESS_POLICY_FILE} SHA-256 matches WP7 baseline"
+
 if command -v openshell >/dev/null 2>&1; then
-  ACTIVE_HASH="$(openshell policy get watchtower-harness 2>/dev/null | grep -i hash | head -n1 || true)"
-  echo "Active OpenShell policy hash line: ${ACTIVE_HASH:-<unavailable>}"
-  if [[ -n "$ACTIVE_HASH" && "$ACTIVE_HASH" != *"$EXPECTED_WP7_POLICY_HASH_PREFIX"* ]]; then
+  if ! POLICY_OUT="$(openshell policy get watchtower-harness 2>&1)"; then
+    printf "%s\n" "$POLICY_OUT" >&2
+    fail "openshell policy get watchtower-harness failed"
+  fi
+  ACTIVE_HASH="$(printf '%s\n' "$POLICY_OUT" | grep -i '^Hash:' | head -n1 || true)"
+  if [[ -z "$ACTIVE_HASH" ]]; then
+    fail "no effective policy hash found in openshell policy get watchtower-harness output"
+  fi
+  echo "Active OpenShell policy hash line: ${ACTIVE_HASH}"
+  if [[ "$ACTIVE_HASH" != *"$EXPECTED_WP7_POLICY_HASH_PREFIX"* ]]; then
     fail "active OpenShell policy hash does not match WP7 prefix $EXPECTED_WP7_POLICY_HASH_PREFIX"
   fi
-  pass "OpenShell Harness policy check completed"
+  pass "active OpenShell effective policy hash matches WP7 prefix ${EXPECTED_WP7_POLICY_HASH_PREFIX}"
 else
   echo "SKIP: openshell CLI not on PATH"
 fi
