@@ -30,7 +30,8 @@ def _outcome_event(incident_id: str) -> dict:
         source="policy_enforcement", event_type="policy_restart_outcome_observed", severity="info",
         incident_id=incident_id, actor="policy_enforcement", actor_provenance="service_self",
         action="restart_service", decision="rejected", reason_code="restart_not_executed",
-        correlation_id="call-1", occurred_at_utc="2026-12-19T10:00:00Z", metadata={})
+        correlation_id="call-1", occurred_at_utc="2026-12-19T10:00:00Z",
+        metadata={"approval_id": "apr-" + "b" * 32})
 
 
 def _approval_incident_refused(incident_id: str) -> bool:

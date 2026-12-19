@@ -61,7 +61,8 @@ class EnvelopeTests(unittest.TestCase):
         for bad in ("inc-1", "inc-flow-1", "INC-" + "a" * 12, "inc-" + "a" * 65, "inc-" + "g" * 12, None):
             with self.subTest(bad=bad):
                 if bad is None:
-                    base_event(incident_id=None)  # null is allowed by the contract when no incident exists
+                    with self.assertRaises(EventError):  # approval_consumed requires non-null incident_id (Rev 4 §3.2)
+                        base_event(incident_id=None)
                 else:
                     with self.assertRaises(EventError):
                         base_event(incident_id=bad)
@@ -105,12 +106,13 @@ class EnvelopeTests(unittest.TestCase):
         with self.assertRaises(EventError):
             base_event(metadata={"nested": {"a": 1}})            # scalars only
         with self.assertRaises(EventError):
-            base_event(metadata={"f": 1.5})                       # floats not used here
+            base_event(metadata={"f": float("nan"), "action_binding": "c" * 64, "call_id": "call-1"})
+        base_event(metadata={"f": 1.5, "action_binding": "c" * 64, "call_id": "call-1"})  # finite float allowed (Rev 4 §2.2)
         with self.assertRaises(EventError):
             base_event(metadata={"s": "x" * 257})                 # string cap
         with self.assertRaises(EventError):
             base_event(metadata={f"k{i}": i for i in range(17)})  # max 16 keys
-        base_event(metadata={f"k{i}": i for i in range(16)})     # boundary: 16 is allowed
+        base_event(metadata={"action_binding": "c" * 64, "call_id": "call-1", **{f"k{i}": i for i in range(14)}})  # boundary: 16 is allowed
 
 
 class ServiceAuditTests(unittest.TestCase):
