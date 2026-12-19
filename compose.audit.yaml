@@ -1,0 +1,197 @@
+# Watchtower — Layer 5 Audit Service & Dedicated TLS Ingress Overlay (WP8-A3).
+#
+# Launch together with compose.yaml, compose.backend-dev.yaml, and compose.layer4.yaml:
+#   docker compose -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml -f compose.audit.yaml up -d --build
+#
+# Prerequisites:
+# 1. Local Audit TLS PKI generated on the host (dedicated Audit CA, separate from Policy CA):
+#      ./infra/scripts/gen_audit_tls_certs.sh
+#    (Root CA private key audit-ca.key stays host-only and is never mounted or copied.)
+# 2. Distinct 64-hex Layer 1 tokens set in .env or environment:
+#      WATCHTOWER_TOKEN_POLICY_ENFORCEMENT, WATCHTOWER_TOKEN_MCP_GATEWAY,
+#      WATCHTOWER_TOKEN_TOOL_BACKEND, WATCHTOWER_TOKEN_APPROVAL_INTERFACE
+#
+# Network isolation:
+# - `wt_audit_ingress` (172.28.13.0/24, internal: true): authorized producers -> watchtower-audit-tls:8443.
+# - `wt_audit_link`    (172.28.14.0/24, internal: true): watchtower-audit-tls -> watchtower-audit:8095 ONLY.
+# - Harness and Monitoring are NOT attached to either Audit network.
+# - No host-published port exposes Audit or its TLS ingress.
+# - Does NOT modify OpenShell Layer 4 egress policy (`infra/egress/harness-policy.yaml`).
+
+name: watchtower
+
+services:
+  # Declarative one-shot leaf TLS material installer for watchtower-audit-tls.
+  # Receives ONLY audit-tls.crt and audit-tls.key (:ro); audit-ca.key remains host-only.
+  watchtower-audit-tls-init:
+    image: nginx/nginx-unprivileged@sha256:4d4a6da0f8f556d28219a23cf9560936a6c340575989adb5446e56847bf74829
+    user: "0:0"
+    network_mode: "none"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+    entrypoint: ["/bin/sh", "-eu", "-c"]
+    command:
+      - |
+        umask 077
+        rm -f /run/tls-out/audit-tls.crt /run/tls-out/audit-tls.key
+        cp /run/tls-src/audit-tls.crt /run/tls-out/audit-tls.crt
+        cp /run/tls-src/audit-tls.key /run/tls-out/audit-tls.key
+        chown 101:101 /run/tls-out/audit-tls.crt /run/tls-out/audit-tls.key
+        chmod 0440 /run/tls-out/audit-tls.crt
+        chmod 0400 /run/tls-out/audit-tls.key
+        chown 0:101 /run/tls-out
+        chmod 0750 /run/tls-out
+    volumes:
+      - ./infra/egress/audit-certs/audit-tls.crt:/run/tls-src/audit-tls.crt:ro
+      - ./infra/egress/audit-certs/audit-tls.key:/run/tls-src/audit-tls.key:ro
+      - audit-tls-certs:/run/tls-out
+
+  # One-shot Audit data volume initializer (0700 owned by app UID/GID 10001).
+  # Preserves AuditStore's fail-closed 0700 directory check without weakening it.
+  watchtower-audit-data-init:
+    image: watchtower-backend-dev:local
+    user: "0:0"
+    network_mode: "none"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+    entrypoint: ["/bin/sh", "-eu", "-c"]
+    command:
+      - |
+        mkdir -p /var/lib/watchtower/audit
+        chown 10001:10001 /var/lib/watchtower/audit
+        chmod 0700 /var/lib/watchtower/audit
+    volumes:
+      - audit-data:/var/lib/watchtower/audit
+
+  # Hardened unprivileged Nginx TLS termination sidecar in front of watchtower-audit.
+  watchtower-audit-tls:
+    image: nginx/nginx-unprivileged@sha256:4d4a6da0f8f556d28219a23cf9560936a6c340575989adb5446e56847bf74829
+    user: "101:101"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,uid=101,gid=101,mode=0700
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+    stop_grace_period: 10s
+    depends_on:
+      watchtower-audit-tls-init:
+        condition: service_completed_successfully
+      watchtower-audit:
+        condition: service_healthy
+    volumes:
+      - ./infra/egress/audit-tls-nginx.conf:/etc/nginx/nginx.conf:ro
+      - audit-tls-certs:/etc/nginx/certs:ro
+    networks:
+      wt_audit_ingress:
+        ipv4_address: 172.28.13.10
+      wt_audit_link:
+        ipv4_address: 172.28.14.2
+    healthcheck:
+      test: ["CMD", "/usr/bin/nc", "-z", "127.0.0.1", "8443"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  # Independent passive Layer 5 Audit Service (no host port, private link only).
+  watchtower-audit:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend-dev
+    image: watchtower-backend-dev:local
+    command: ["python", "-m", "watchtower.audit"]
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+    stop_grace_period: 10s
+    depends_on:
+      watchtower-audit-data-init:
+        condition: service_completed_successfully
+    environment:
+      WATCHTOWER_TOKEN_POLICY_ENFORCEMENT: ${WATCHTOWER_TOKEN_POLICY_ENFORCEMENT:?set WATCHTOWER_TOKEN_POLICY_ENFORCEMENT in .env}
+      WATCHTOWER_TOKEN_MCP_GATEWAY: ${WATCHTOWER_TOKEN_MCP_GATEWAY:?set WATCHTOWER_TOKEN_MCP_GATEWAY in .env}
+      WATCHTOWER_TOKEN_TOOL_BACKEND: ${WATCHTOWER_TOKEN_TOOL_BACKEND:?set WATCHTOWER_TOKEN_TOOL_BACKEND in .env}
+      WATCHTOWER_TOKEN_APPROVAL_INTERFACE: ${WATCHTOWER_TOKEN_APPROVAL_INTERFACE:?set WATCHTOWER_TOKEN_APPROVAL_INTERFACE in .env}
+      AUDIT_HOST: 0.0.0.0
+      AUDIT_PORT: "8095"
+      AUDIT_DB_PATH: /var/lib/watchtower/audit/audit.db
+    volumes:
+      - audit-data:/var/lib/watchtower/audit
+    networks:
+      wt_audit_link:
+        ipv4_address: 172.28.14.10
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8095/healthz', timeout=3)"]
+      interval: 3s
+      timeout: 5s
+      retries: 10
+
+  # Authorized producer attachments (ONLY public audit-ca.crt mounted read-only; no private keys).
+  watchtower-policy:
+    environment:
+      POLICY_AUDIT_URL: https://watchtower-audit-tls:8443
+      POLICY_AUDIT_CA_FILE: /etc/watchtower/certs/audit-ca.crt
+    volumes:
+      - ./infra/egress/audit-certs/audit-ca.crt:/etc/watchtower/certs/audit-ca.crt:ro
+    networks:
+      wt_audit_ingress:
+        ipv4_address: 172.28.13.20
+
+  watchtower-mcp-gateway:
+    environment:
+      MCP_GATEWAY_AUDIT_URL: https://watchtower-audit-tls:8443
+      MCP_GATEWAY_AUDIT_CA_FILE: /etc/watchtower/certs/audit-ca.crt
+    volumes:
+      - ./infra/egress/audit-certs/audit-ca.crt:/etc/watchtower/certs/audit-ca.crt:ro
+    networks:
+      wt_audit_ingress:
+        ipv4_address: 172.28.13.30
+
+  watchtower-tool-backend:
+    environment:
+      TOOL_BACKEND_AUDIT_URL: https://watchtower-audit-tls:8443
+      TOOL_BACKEND_AUDIT_CA_FILE: /etc/watchtower/certs/audit-ca.crt
+    volumes:
+      - ./infra/egress/audit-certs/audit-ca.crt:/etc/watchtower/certs/audit-ca.crt:ro
+    networks:
+      wt_audit_ingress:
+        ipv4_address: 172.28.13.40
+
+  watchtower-approval:
+    environment:
+      APPROVAL_AUDIT_URL: https://watchtower-audit-tls:8443
+      APPROVAL_AUDIT_CA_FILE: /etc/watchtower/certs/audit-ca.crt
+    volumes:
+      - ./infra/egress/audit-certs/audit-ca.crt:/etc/watchtower/certs/audit-ca.crt:ro
+    networks:
+      wt_audit_ingress:
+        ipv4_address: 172.28.13.50
+
+networks:
+  wt_audit_ingress:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.28.13.0/24
+
+  wt_audit_link:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.28.14.0/24
+
+volumes:
+  audit-tls-certs:
+  audit-data:

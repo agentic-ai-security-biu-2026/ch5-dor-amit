@@ -225,4 +225,29 @@ Entry point: `python3 -m tests.security.layer4_network` (`tests/security/layer4_
 2. **Non-atomic TLS rotation:** `watchtower-policy-tls-init` uses `rm -f` + `cp` in `policy-tls-certs`; rotate during a controlled maintenance window and recreate both `watchtower-policy-tls` and the `watchtower-harness` sandbox.
 3. **`L4-ISO-01` cleanup diagnostics:** The `finally:` teardown block in `tests/security/layer4_network/runner.py` attempts all removals unconditionally but does not yet surface unexpected non-zero cleanup return codes as warnings.
 4. **Live LLM proxy (future work):** `TF_API_KEY` is excluded from the Harness sandbox; live Token Factory execution requires a separately designed external LLM proxy outside the sandbox boundary.
-5. **Remaining Watchtower work packages:** Layer 5 Audit Service & durable ACK (WP8), Wave 2 Human Approval & `restart_service` preconditions, formal Layer 2 isolated probes, and final submission packaging (WP13) remain outstanding.
+5. **Remaining Watchtower work packages:** WP8-A4 producer Audit client integration (Policy ACK #1 / ACK #2, Approval periodic outbox replay, Gateway/Backend Audit emission, Harness relay endpoint), Wave 2 Human Approval & `restart_service` preconditions, formal Layer 2 isolated probes, and final submission packaging (WP13) remain outstanding.
+
+---
+
+## L. Layer 5 Audit Service & Dedicated TLS Ingress (`compose.audit.yaml`, WP8-A3)
+
+Stack `compose.audit.yaml` on top of the WP7 runtime:
+
+```bash
+./infra/scripts/gen_audit_tls_certs.sh
+docker compose -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml -f compose.audit.yaml up -d --build
+```
+
+### Services & Networks
+
+| Service | Networks & Static IPs | Host Ports | Notes |
+| :--- | :--- | :---: | :--- |
+| `watchtower-audit-tls-init` | `network_mode: none` | None | One-shot installer copying `audit-tls.crt` (`0440`) and `audit-tls.key` (`0400`) into `audit-tls-certs` (`101:101`). `audit-ca.key` remains host-only. |
+| `watchtower-audit-data-init` | `network_mode: none` | None | One-shot initializer setting `audit-data` (`/var/lib/watchtower/audit`) to `10001:10001` mode `0700` (preserves `AuditStore`'s fail-closed check). |
+| `watchtower-audit-tls` | `wt_audit_ingress` (`172.28.13.10`), `wt_audit_link` (`172.28.14.2`) | None | Unprivileged Nginx (`101:101`, `read_only: true`, `cap_drop: [ALL]`), TLS 1.2/1.3, exposes **only** `POST /audit/events` (`16k`) and `GET /audit/receipts/evt-<32 hex>`. |
+| `watchtower-audit` | `wt_audit_link` (`172.28.14.10`) | None | Non-root `app` (`10001:10001`), `python -m watchtower.audit`, `stop_grace_period: 10s`, healthcheck `http://127.0.0.1:8095/healthz`, persistent volume `audit-data`. |
+
+- **Authorized producers attached to `wt_audit_ingress` (`172.28.13.0/24`, `internal: true`):** `watchtower-policy` (`.20`), `watchtower-mcp-gateway` (`.30`), `watchtower-tool-backend` (`.40`), and `watchtower-approval` (`.50`). Each mounts **only** `./infra/egress/audit-certs/audit-ca.crt:/etc/watchtower/certs/audit-ca.crt:ro` and sets `*_AUDIT_URL=https://watchtower-audit-tls:8443` + `*_AUDIT_CA_FILE`.
+- **Isolated from Audit:** `watchtower-harness` (zero Audit route, token, or OpenShell egress change) and `watchtower-monitoring`.
+- **Dedicated Audit CA:** `infra/scripts/gen_audit_tls_certs.sh` generates `infra/egress/audit-certs/` (mode `0700`, gitignored & dockerignored) with `SAN=DNS:watchtower-audit-tls,IP:172.28.13.10`, completely separate from WP7's Policy CA.
+- **Verification status:** Offline Compose/Nginx invariants, `gen_audit_tls_certs.sh` permissions/SANs, and live loopback TLS 1.2/1.3 handshake tests (`tests/integration/test_audit_runtime_config.py`) are implemented. Live Docker container startup, restart/recreation persistence, and inter-container isolation probes require running Docker on the host (unavailable inside the sandbox).

@@ -42,6 +42,8 @@ services:
     volumes:
       # Payment Worker Simulation state, shared with Monitoring.
       - sim-state:/app/watchtower/simulation/runtime
+      # RestartLedger SQLite DB, separate from sim-state so scenario resets never erase it.
+      - tool-backend-runtime:/app/watchtower/tools/runtime
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8092/healthz', timeout=3)"]
       interval: 3s
@@ -78,6 +80,9 @@ services:
     depends_on:
       watchtower-mcp-gateway:
         condition: service_healthy
+    volumes:
+      # PolicyState SQLite DB (diagnostic evidence, restart attempts / UNKNOWN blocks, cooldown).
+      - policy-runtime:/app/watchtower/policy/runtime
     ports:
       # Host access for local testing only. Harness is not part of this override.
       - "127.0.0.1:${WATCHTOWER_POLICY_HOST_PORT:-8093}:8093"
@@ -131,3 +136,5 @@ volumes:
   sim-state:
   monitor-runtime:
   approval-runtime:
+  tool-backend-runtime:
+  policy-runtime:

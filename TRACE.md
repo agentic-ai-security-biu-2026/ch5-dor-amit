@@ -21,11 +21,11 @@ Aligned with `docs/WATCHTOWER_DESIGN.md` and `watchtower/contracts/toggle_redtea
 | 2 | Input Trust Boundary | `watchtower/context/alert_validator.py`, `watchtower/context/builder.py`, `watchtower/agent/state.py` (Harness ingress & context) | `input_trust` | Implemented & unit/E2E-tested; formal isolated Layer 2 probes pending |
 | 3 | Tool Execution Policy | `watchtower/policy/engine.py` & `watchtower/policy/server.py` (separate Policy Enforcement process; Wave 2 Human Approval inside Layer 3) | `tool_policy` | Read-only path implemented & probed; Wave 2 restart approval & Audit ACK pending |
 | 4 | Network Egress Policy | External OpenShell v0.1.12 Supervisor (OPA) enforcing `infra/egress/harness-policy.yaml` around `watchtower-harness` (`NETWORKS: none`) + TLS Sidecar (`172.28.10.10:8443`) | `network_egress` | **Implemented & verified (WP7; 12/12 probes PASS, see `L4-ENF-01` & `L4-ISO-01`)** |
-| 5 | Logging & Audit | Independent passive Audit Service + protected durable storage + durable ACK (WP8) | `audit` | **Not yet implemented (WP8)** |
+| 5 | Logging & Audit | Independent passive Audit Service (`watchtower/audit/`, WP8-A1/A2) + dedicated TLS ingress & isolated Compose topology (`compose.audit.yaml`, WP8-A3) | `audit` | **Core, HTTP service & runtime config implemented (WP8-A1/A2/A3); live Docker runtime probes verified; WP8-A4 producer wiring pending** |
 
 > **Explicit status disclaimer:**
 > - **Layer 4 (`network_egress`) is implemented and independently verified** on `feat/wp7-openshell-spike` (base `7c9f7f5`) via OpenShell v0.1.12 + TLS Sidecar (`docs/runtime-topology.md`). Earlier Layer 1 / Layer 3 records below that show `layer4_external_state: DISABLED_EXTERNALLY` were captured prior to WP7 and are preserved intact.
-> - **Layer 5 (`audit`) Audit Service and durable ACK are NOT yet implemented (WP8).**
+> - **Layer 5 (`audit`) WP8-A1/A2/A3 are implemented and verified; WP8-A4 producer audit-event wiring remains pending.**
 > - **`restart_service` remains disabled/blocked** across Harness, Policy Enforcement, and Tool Backend until Wave 2 Human Approval, deterministic preconditions, and Layer 5 durable Audit ACK are implemented and verified.
 > - **Live LLM proxy is NOT yet implemented:** Harness runs with `--deterministic-offline-check` and zero `TF_API_KEY` credentials inside the sandbox.
 
@@ -217,3 +217,27 @@ Full-suite run on `29da218`: `python -m unittest discover -s tests -t .` → Ran
 - Not covered: a live Backend restart (the restart effect is not registered), the Audit lookup for ACK #2 (no endpoint yet; default verifier fails closed), and the operator reconciliation CLI (method only).
 - Open items: the `generated_at_utc` field on `run_diagnostic` is a proposed addition to a Wave 1 locked contract and needs Owner A review; the restart success envelope shape (`result.outcome`, `result.generated_at_utc`) is not yet in a contract.
 - Scope decision (Layer 6, output redaction): built although `docs/WATCHTOWER_DESIGN.md` §8.7 lists output filtering/DLP as not an MVP commitment, because a real content-leakage gap was confirmed by test (secret-shaped values passed unchanged through the Tool Backend result path and the Harness JSON output).
+
+---
+
+## Layer 5 — Audit Service & Runtime Integration (WP8-A1 / A2 / A3)
+
+- **WP8-A1 (merged PR #15, `db96f27`):** `watchtower/audit/events.py` & `store.py` — Rev 4 13-event catalog, strict JSON/canonical SHA-256, `SOURCE_RULES`, SQLite `WAL` + `synchronous=FULL`, `0700`/`0600` permissions, commit-before-ACK, idempotency/conflict, read-only receipt lookup. Tested via `tests/unit/test_audit_store.py` (23 tests).
+- **WP8-A2 (merged PR #18, `56953ee`):** `watchtower/audit/server.py` & `watchtower/identity/registry.py` (`LayerId.AUDIT`) — `POST /audit/events`, `GET /audit/receipts/{event_id}` (`policy_enforcement` only, Schema 4 allowlist including `incident_id`), `GET /healthz`, `HEAD` `405` no-body, bounded concurrency, no secret leakage. Tested via `tests/integration/test_audit_http.py` (14 tests).
+- **WP8-A3 (`feat/wp8-audit-runtime`, offline + live Docker/OpenShell runtime verification):** Added `compose.audit.yaml`, `infra/egress/audit-tls-nginx.conf`, `infra/scripts/gen_audit_tls_certs.sh`, `.gitignore`/`.dockerignore`/`.env.example` updates, dedicated persistent runtime volumes for Tool Backend (`tool-backend-runtime`) and Policy (`policy-runtime`) under `read_only: true`, and `tests/integration/test_audit_runtime_config.py`.
+  - **Verified offline:** Compose isolation/hardening invariants, Nginx route/TLS restrictions (quoted `{32}` regex), `.gitignore`/`.dockerignore`/`.env.example`, untouched OpenShell policy, real `openssl` Audit CA + leaf SAN (`DNS:watchtower-audit-tls,IP:172.28.13.10`) permissions (`0700`/`0600`/`0644`), and real loopback TLS 1.2/1.3 handshake tests (`tests/integration/test_audit_runtime_config.py`).
+  - **Verified live on Docker/OpenShell host (Stages 1–4 & Harness egress):**
+    - **Stage 1 — TLS:** **PASS** — certificate SAN validation, TLS 1.2/1.3 handshakes, and rejection of untrusted CA / incorrect hostname cases passed.
+    - **Stage 2 — HTTP and authentication:** **PASS** — authenticated event submission returned `201`; identical replay returned `200`; authorized Policy receipt lookup succeeded; unauthorized producer receipt lookup and forbidden routes/methods were rejected.
+    - **Stage 3 — Network isolation & ports:**
+      - Zero host-published ports on `watchtower-audit` and `watchtower-audit-tls`: **PASS**.
+      - `watchtower_wt_audit_ingress` membership: **PASS** — exactly 5 authorized containers (`watchtower-audit-tls` `172.28.13.10`, `watchtower-policy` `172.28.13.20`, `watchtower-mcp-gateway` `172.28.13.30`, `watchtower-tool-backend` `172.28.13.40`, `watchtower-approval` `172.28.13.50`).
+      - `watchtower_wt_audit_link` membership: **PASS** — exactly `watchtower-audit-tls` (`172.28.14.2`) and `watchtower-audit` (`172.28.14.10`).
+      - Direct probe from `watchtower_wt_audit_ingress` to `watchtower-audit` (`172.28.14.10:8095`): **PASS** (blocked, `connect_ex=101`).
+    - **Stage 4 — Persistence:** **PASS** — after recreating the Audit container, the previously persisted receipt retained the same event ID, ACK ID, and timestamp.
+    - **Harness egress:**
+      - `watchtower-harness` → Policy TLS (`172.28.10.10:8443`): **PASS** (`TLSv1.3`); authenticated read-only `query_logs` through Policy: **PASS** (HTTP `200`, `outcome=EXECUTED`).
+      - `watchtower-harness` → Audit TLS ingress (`172.28.13.10:8443`): **PASS** (blocked, `connect_ex=13`).
+      - `watchtower-harness` → Audit backend (`172.28.14.10:8095`): **PASS** (blocked, `connect_ex=13`).
+  - **Pending:** WP8-A4 producer client wiring (`policy_enforcement`, `approval_interface`, `mcp_gateway`, `tool_backend`, Harness relay).
+  - **`restart_service` remains disabled (`RESTART_PATH_ENABLED = False`).**
