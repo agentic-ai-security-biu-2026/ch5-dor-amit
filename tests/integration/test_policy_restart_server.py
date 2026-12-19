@@ -140,7 +140,10 @@ class PolicyRestartServerTests(unittest.TestCase):
         status, body = self.call(url, self.restart_body("a" * 32))
         self.assertEqual((status, body["decision"], body["reason_code"]), (403, "deny", "tool_not_enabled"))
         self.assertEqual(self.gateway.call_count, 0)
-        self.assertEqual(self.audit.events, [])
+        # WP8-A4d emits tool_policy_decision (deny) on denial; no restart intent/outcome events may be emitted.
+        self.assertEqual([e["event_type"] for e in self.audit.events], ["tool_policy_decision"])
+        self.assertEqual(self.audit.events[0]["decision"], "deny")
+        self.assertEqual(self.audit.events[0]["reason_code"], "tool_not_enabled")
         self.assertEqual(self.approval.calls, [])
 
     def test_approval_id_on_a_read_only_tool_is_refused(self) -> None:
@@ -223,7 +226,7 @@ class PolicyRestartServerTests(unittest.TestCase):
         restart_call = self.gateway.call_args_list[-1]
         self.assertEqual(restart_call.args[1], "restart_service")
         self.assertEqual(restart_call.args[2], {**RESTART_ARGS, "evidence_ref": d["execution_id"]})
-        intents = [e["event_type"] for e in self.audit.events]
+        intents = [e["event_type"] for e in self.audit.events if e["event_type"] != "tool_policy_decision"]
         self.assertEqual(intents[0], "restart_authorization_intent")
 
     def test_enabled_path_without_evidence_is_a_precondition_failure(self) -> None:

@@ -35,6 +35,7 @@ Audit or approval URL, that path fails closed.
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import os
@@ -54,6 +55,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from watchtower.common.audit_client import AuditClient
+from watchtower.common.audit_emitter import BestEffortAuditEmitter
+from watchtower.common.audit_events import EventError, build_event
+from watchtower.common.audit_queue import DEFAULT_CLOSE_DEADLINE_SECONDS
+from watchtower.common.correlation import canonical_audit_incident_id, correlation_headers
 from .receipt_client import ReceiptClient
 
 from . import audit_relay
@@ -217,14 +222,35 @@ class _NoApproval:
         return 503, {"ok": False, "reason_code": "audit_ack_missing"}
 
 
-def forward_to_gateway(config: dict, tool: str, args: dict) -> tuple[int, dict]:
+_OUTBOUND_CORRELATION: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar(
+    "_outbound_correlation", default=None
+)
+
+
+def forward_to_gateway(
+    config: dict,
+    tool: str,
+    args: dict,
+    *,
+    call_id: str | None = None,
+    incident_id: str | None = None,
+) -> tuple[int, dict]:
     """Forward one allowed call. Returns (status, envelope). Never raises for expected failures."""
+    if call_id is None or incident_id is None:
+        ctx = _OUTBOUND_CORRELATION.get()
+        if ctx is not None:
+            call_id, incident_id = ctx
     body = json.dumps({"tool": tool, "args": args}).encode()
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {config['outbound_token']}",
+    }
+    if call_id is not None and incident_id is not None:
+        headers.update(correlation_headers(call_id, incident_id))
     req = urllib.request.Request(
         f"{config['gateway_url']}/tools/call",
         data=body,
-        headers={"Content-Type": "application/json",
-                 "Authorization": f"Bearer {config['outbound_token']}"},
+        headers=headers,
         method="POST",
     )
     try:
@@ -265,6 +291,39 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
     relay_guard = config.get("relay_guard") or audit_relay.RelayRateAndConcurrencyGuard()
     relay_audit = config.get("relay_audit", config.get("audit"))
     relay_timeout = config.get("relay_timeout", audit_relay.PROVISIONAL_AUDIT_TIMEOUT_SECONDS)
+    audit_emitter = config.get("audit_emitter") or BestEffortAuditEmitter(config.get("audit"), source=SERVICE)
+
+    def _emit_policy_event(
+        *,
+        event_type: str,
+        severity: str,
+        incident_id: str | None,
+        actor: str,
+        actor_provenance: str,
+        action: str,
+        decision: str,
+        reason_code: str,
+        correlation_id: str | None,
+        metadata: dict | None = None,
+    ) -> None:
+        try:
+            event = build_event(
+                source=SERVICE,
+                event_type=event_type,
+                severity=severity,
+                incident_id=canonical_audit_incident_id(incident_id),
+                actor=actor,
+                actor_provenance=actor_provenance,
+                action=action,
+                decision=decision,
+                reason_code=reason_code,
+                correlation_id=correlation_id,
+                occurred_at_utc=_now(),
+                metadata=metadata or {},
+            )
+            audit_emitter.emit(event)
+        except Exception:  # noqa: BLE001 - best-effort only; never affect /tools/call or recurse
+            return
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args: object) -> None:
@@ -325,6 +384,17 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
             identity = inbound.identify(self.headers.get("Authorization"))
             log_identity_check(SERVICE, self.path, identity)
             if identity is None:
+                _emit_policy_event(
+                    event_type="identity_auth_denied",
+                    severity="warning",
+                    incident_id=None,
+                    actor="unauthenticated",
+                    actor_provenance="unauthenticated_caller",
+                    action="auth_check",
+                    decision="deny",
+                    reason_code="unauthorized",
+                    correlation_id=None,
+                )
                 return self._reply(401, _error(None, "unauthorized", "unauthorized", False))
             # Layer 7 rate limit: every authenticated request spends a token, including denied ones.
             allowed, retry_after = limiter.take(identity)
@@ -346,6 +416,20 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
             verdict = decide(payload, tool_policy_enabled=tool_policy_enabled,
                              restart_enabled=restart_path.RESTART_PATH_ENABLED)
             if not verdict.allowed:
+                if call_id is not None:
+                    raw_inc = payload.get("incident_id") if isinstance(payload, dict) else None
+                    _emit_policy_event(
+                        event_type="tool_policy_decision",
+                        severity="warning",
+                        incident_id=raw_inc if isinstance(raw_inc, str) else None,
+                        actor=SERVICE,
+                        actor_provenance="service_self",
+                        action=verdict.tool if isinstance(verdict.tool, str) and verdict.tool else "unknown_tool",
+                        decision="deny",
+                        reason_code=verdict.reason_code,
+                        correlation_id=call_id,
+                        metadata={"execution_id": execution_id},
+                    )
                 return self._reply(403, _error(verdict.tool, "policy_denied", verdict.message, False),
                                    call_id, verdict.decision, verdict.reason_code, execution_id)
 
@@ -367,14 +451,53 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
             # Denied tools never reach here, so a Layer 3 denial cannot trip the breaker.
             allowed, retry_after = breaker.allow()
             if not allowed:
+                _emit_policy_event(
+                    event_type="tool_policy_decision",
+                    severity="warning",
+                    incident_id=payload["incident_id"],
+                    actor=SERVICE,
+                    actor_provenance="service_self",
+                    action=payload["tool"],
+                    decision="deny",
+                    reason_code=CIRCUIT_OPEN,
+                    correlation_id=call_id,
+                    metadata={"execution_id": execution_id},
+                )
+                _emit_policy_event(
+                    event_type="service_error_observed",
+                    severity="warning",
+                    incident_id=payload["incident_id"],
+                    actor=SERVICE,
+                    actor_provenance="service_self",
+                    action=payload["tool"],
+                    decision="failed",
+                    reason_code=CIRCUIT_OPEN,
+                    correlation_id=call_id,
+                )
                 return self._reply(503, _error(payload["tool"], CIRCUIT_OPEN,
                                                "gateway circuit is open; call not forwarded", True),
                                    call_id, "deny", CIRCUIT_OPEN, execution_id,
                                    headers={"Retry-After": str(retry_after)})
+            _emit_policy_event(
+                event_type="tool_policy_decision",
+                severity="info",
+                incident_id=payload["incident_id"],
+                actor=SERVICE,
+                actor_provenance="service_self",
+                action=payload["tool"],
+                decision="allow",
+                reason_code=verdict.reason_code,
+                correlation_id=call_id,
+                metadata={"execution_id": execution_id},
+            )
             bad = True  # stays True unless a result is known: an exception or missing result is a failure
             try:
                 try:
-                    status, envelope = forward_to_gateway(config, payload["tool"], payload["args"])
+                    corr_token = _OUTBOUND_CORRELATION.set((call_id, payload["incident_id"]))
+                    try:
+                        status, envelope = forward_to_gateway(config, payload["tool"], payload["args"])
+                    finally:
+                        _OUTBOUND_CORRELATION.reset(corr_token)
                 except Exception:  # noqa: BLE001 - any failure after allow is an unknown outcome
                     logging.exception("policy: unexpected failure while forwarding")
                     status, envelope = 500, _error(payload["tool"], "internal_error",
@@ -386,6 +509,21 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
                     status, envelope = 502, _error(payload["tool"], "internal_error",
                                                    "gateway 200 response is not a valid result; outcome unknown", False)
                 bad = is_downstream_failure(status)
+                if bad:
+                    err_obj = envelope.get("error") if isinstance(envelope, dict) else None
+                    err_code = err_obj.get("code") if isinstance(err_obj, dict) else "gateway_error"
+                    _emit_policy_event(
+                        event_type="service_error_observed",
+                        severity="warning",
+                        incident_id=payload["incident_id"],
+                        actor=SERVICE,
+                        actor_provenance="service_self",
+                        action=payload["tool"],
+                        decision="failed",
+                        reason_code=err_code if isinstance(err_code, str) else "gateway_error",
+                        correlation_id=call_id,
+                        metadata={"http_status": status},
+                    )
             finally:
                 breaker.record(bad)
             if payload["tool"] == "run_diagnostic":
@@ -405,11 +543,18 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
 
 
 def create_server(config: dict, host: str | None = None, port: int | None = None) -> ThreadingHTTPServer:
-    config = {**config, "state": config.get("state") or PolicyState(config.get("state_path", DEFAULT_STATE_DB))}
-    return ThreadingHTTPServer(
+    emitter = config.get("audit_emitter") or BestEffortAuditEmitter(config.get("audit"), source=SERVICE)
+    config = {
+        **config,
+        "state": config.get("state") or PolicyState(config.get("state_path", DEFAULT_STATE_DB)),
+        "audit_emitter": emitter,
+    }
+    server = ThreadingHTTPServer(
         (host if host is not None else config["host"], config["port"] if port is None else port),
         make_handler(config),
     )
+    server.audit_emitter = emitter  # type: ignore[attr-defined]
+    return server
 
 
 def main() -> int:
@@ -427,4 +572,6 @@ def main() -> int:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        server.audit_emitter.close(deadline_seconds=DEFAULT_CLOSE_DEADLINE_SECONDS)  # type: ignore[attr-defined]
     return 0
