@@ -303,9 +303,11 @@ def authorize_restart(payload: dict, deps: RestartDeps) -> tuple[int, dict, str,
     if not valid_event_id(relayed_event):
         return _deny("audit_ack_missing", "approval consumed without a valid event_id; restart not attempted")
     receipt2 = deps.receipts.get(relayed_event)
+    # F1 (audit contract Rev 4, §4.2 check 6): the receipt must name the same incident as Policy's own trusted
+    # request incident. Approval's incident is not used as the source of truth.
     expected = {"event_type": "approval_consumed", "authenticated_source": "approval_interface",
                 "correlation_id": approval_id, "approval_id": approval_id, "call_id": call_id,
-                "action_binding": binding}
+                "incident_id": incident_id, "action_binding": binding}
     if not verify_approval_receipt(receipt2, relayed_event, expected):
         return _deny("audit_ack_missing", "ACK #2 (approval_consumed) could not be verified by receipt lookup; "
                                           "restart not attempted")
