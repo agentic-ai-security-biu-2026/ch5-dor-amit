@@ -35,10 +35,16 @@ import logging
 import os
 import re
 import sys
+import threading
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from watchtower.common.audit_emitter import BestEffortAuditEmitter
+from watchtower.common.audit_events import build_event
+from watchtower.common.audit_queue import DEFAULT_CLOSE_DEADLINE_SECONDS
+from watchtower.common.http_body import BodyLengthError, parse_content_length
 from watchtower.identity.registry import IdentityConfigError, Inbound, load_receiver_auth
 from watchtower.identity.request_log import log_identity_check
 
@@ -49,6 +55,8 @@ from .store import ApprovalStore
 SERVICE = "approval_interface"
 MAX_BODY_BYTES = 64 * 1024
 DEFAULT_DB = Path(__file__).resolve().parent / "runtime" / "approvals.sqlite3"
+DEFAULT_REPLAY_INTERVAL_SECONDS = 5.0
+DEFAULT_REPLAY_STOP_TIMEOUT_SECONDS = 2.0
 CONSUME_PATH = re.compile(r"^/approvals/(apr-[0-9a-f]{32})/(check|consume)$")
 ROUTE_ALLOWED = {
     "create": frozenset({"oncall_engineer"}),
@@ -89,7 +97,95 @@ def load_config(env: dict | None = None) -> dict:
     }
 
 
-def make_handler(inbound: Inbound, service: ApprovalService) -> type[BaseHTTPRequestHandler]:
+class OutboxReplayWorker:
+    """Periodic daemon worker calling ``ApprovalService.replay()`` without overlapping runs."""
+
+    def __init__(
+        self,
+        service: ApprovalService,
+        *,
+        interval_seconds: float = DEFAULT_REPLAY_INTERVAL_SECONDS,
+    ) -> None:
+        self._service = service
+        self._interval = max(0.05, float(interval_seconds))
+        self._stop_event = threading.Event()
+        self._run_lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+
+    def run_once(self) -> int:
+        """Execute at most one replay pass; skips if another pass is already in progress."""
+        if not self._run_lock.acquire(blocking=False):
+            return 0
+        try:
+            return self._service.replay()
+        except Exception:  # noqa: BLE001 - contain worker errors; never crash loop or recurse
+            logging.warning("approval: outbox replay pass failed")
+            return 0
+        finally:
+            self._run_lock.release()
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._loop,
+            name="watchtower-approval-outbox-replay",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def _loop(self) -> None:
+        while not self._stop_event.wait(self._interval):
+            self.run_once()
+
+    def stop(self, timeout: float = DEFAULT_REPLAY_STOP_TIMEOUT_SECONDS) -> None:
+        self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join(timeout=max(0.0, float(timeout)))
+
+
+def _now_utc() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def make_handler(
+    inbound: Inbound,
+    service: ApprovalService,
+    *,
+    audit_emitter: BestEffortAuditEmitter | None = None,
+) -> type[BaseHTTPRequestHandler]:
+    emitter = audit_emitter if audit_emitter is not None else BestEffortAuditEmitter(None, source=SERVICE)
+
+    def _emit_approval_event(
+        *,
+        event_type: str,
+        severity: str,
+        actor: str,
+        actor_provenance: str,
+        action: str,
+        decision: str,
+        reason_code: str,
+    ) -> None:
+        try:
+            event = build_event(
+                source=SERVICE,
+                event_type=event_type,
+                severity=severity,
+                incident_id=None,
+                actor=actor,
+                actor_provenance=actor_provenance,
+                action=action,
+                decision=decision,
+                reason_code=reason_code,
+                correlation_id=None,
+                occurred_at_utc=_now_utc(),
+                metadata={},
+            )
+            emitter.emit(event)
+        except Exception:  # noqa: BLE001 - best-effort only; never affect HTTP or recurse
+            return
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args: object) -> None:
             return
@@ -113,10 +209,11 @@ def make_handler(inbound: Inbound, service: ApprovalService) -> type[BaseHTTPReq
 
         def do_POST(self) -> None:  # noqa: N802
             # Read the body before any early response (see tools/server.py).
-            length = int(self.headers.get("Content-Length", "0") or 0)
-            if length > MAX_BODY_BYTES:
+            try:
+                length = parse_content_length(self.headers, MAX_BODY_BYTES)
+            except BodyLengthError as err:
                 self.close_connection = True
-                return self._deny(400, "invalid_request", "body too large")
+                return self._deny(400, "invalid_request", str(err))
             raw = self.rfile.read(length)
 
             if self.path == "/approvals":
@@ -131,6 +228,15 @@ def make_handler(inbound: Inbound, service: ApprovalService) -> type[BaseHTTPReq
             identity = inbound.identify(self.headers.get("Authorization"))
             log_identity_check(SERVICE, self.path, identity)
             if identity is None:
+                _emit_approval_event(
+                    event_type="identity_auth_denied",
+                    severity="warning",
+                    actor="unauthenticated",
+                    actor_provenance="unauthenticated_caller",
+                    action="auth_check",
+                    decision="deny",
+                    reason_code="unauthorized",
+                )
                 return self._deny(401, "unauthorized", "unauthorized")
             if identity not in ROUTE_ALLOWED[route]:
                 return self._deny(403, "forbidden", f"identity {identity} may not call this route")
@@ -140,26 +246,81 @@ def make_handler(inbound: Inbound, service: ApprovalService) -> type[BaseHTTPReq
             except (UnicodeDecodeError, json.JSONDecodeError):
                 return self._deny(400, "invalid_request", "body must be JSON")
 
-            if route == "create":
-                status, out = service.create(identity, body)
-            elif route == "check":
-                status, out = service.check(approval_id, body)
-            else:
-                status, out = service.consume(approval_id, body)
+            try:
+                if route == "create":
+                    status, out = service.create(identity, body)
+                elif route == "check":
+                    status, out = service.check(approval_id, body)
+                else:
+                    status, out = service.consume(approval_id, body)
+            except Exception:
+                _emit_approval_event(
+                    event_type="service_error_observed",
+                    severity="warning",
+                    actor=SERVICE,
+                    actor_provenance="service_self",
+                    action=route,
+                    decision="failed",
+                    reason_code="internal_error",
+                )
+                raise
             return self._send(status, out)
 
     return Handler
 
 
-def create_server(config: dict, service: ApprovalService | None = None,
-                  host: str | None = None, port: int | None = None) -> ThreadingHTTPServer:
+class _ApprovalHTTPServer(ThreadingHTTPServer):
+    """HTTP server that cleanly stops its replay worker and emitter on close."""
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        request_handler_class: type[BaseHTTPRequestHandler],
+        *,
+        replay_worker: OutboxReplayWorker,
+        audit_emitter: BestEffortAuditEmitter,
+    ) -> None:
+        self.replay_worker = replay_worker
+        self.audit_emitter = audit_emitter
+        super().__init__(server_address, request_handler_class)
+
+    def server_close(self) -> None:
+        try:
+            self.replay_worker.stop()
+        finally:
+            try:
+                self.audit_emitter.close(deadline_seconds=DEFAULT_CLOSE_DEADLINE_SECONDS)
+            finally:
+                super().server_close()
+
+
+def create_server(
+    config: dict,
+    service: ApprovalService | None = None,
+    host: str | None = None,
+    port: int | None = None,
+    *,
+    audit_emitter: BestEffortAuditEmitter | None = None,
+    replay_interval_seconds: float = DEFAULT_REPLAY_INTERVAL_SECONDS,
+    start_replay_worker: bool = True,
+) -> ThreadingHTTPServer:
     if service is None:
         service = ApprovalService(ApprovalStore(config["db_path"]), audit=config["audit"])
-        service.replay()  # deliver any outbox rows left undelivered by an earlier crash (same event_id)
-    return ThreadingHTTPServer(
+    if audit_emitter is None:
+        sender = config["audit"] if isinstance(config["audit"], AuditClient) else None
+        audit_emitter = BestEffortAuditEmitter(sender, source=SERVICE)
+    replay_worker = OutboxReplayWorker(service, interval_seconds=replay_interval_seconds)
+    # Initial startup replay runs synchronously under the worker lock before accepting traffic.
+    replay_worker.run_once()
+    server = _ApprovalHTTPServer(
         (host if host is not None else config["host"], config["port"] if port is None else port),
-        make_handler(config["inbound"], service),
+        make_handler(config["inbound"], service, audit_emitter=audit_emitter),
+        replay_worker=replay_worker,
+        audit_emitter=audit_emitter,
     )
+    if start_replay_worker:
+        replay_worker.start()
+    return server
 
 
 def main() -> int:
@@ -178,4 +339,7 @@ def main() -> int:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        server.replay_worker.stop()  # type: ignore[attr-defined]
+        server.audit_emitter.close(deadline_seconds=DEFAULT_CLOSE_DEADLINE_SECONDS)  # type: ignore[attr-defined]
     return 0
