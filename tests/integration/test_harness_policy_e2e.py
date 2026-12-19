@@ -141,9 +141,15 @@ class HarnessPolicyLiveLoopbackE2ETests(unittest.TestCase):
         cls.harness_token = secrets.token_hex(32)
         cls.policy_token = secrets.token_hex(32)
         cls.mcp_token = secrets.token_hex(32)
+        # tool_backend has an outbound edge to audit_service (identity registry CALL_EDGES, commit cf94997), so
+        # its startup load requires its own token even though this test never calls Audit.
+        cls.tool_backend_token = secrets.token_hex(32)
 
         cls.backend = create_backend(
-            load_backend({"WATCHTOWER_TOKEN_MCP_GATEWAY": cls.mcp_token}),
+            load_backend({
+                "WATCHTOWER_TOKEN_MCP_GATEWAY": cls.mcp_token,
+                "WATCHTOWER_TOKEN_TOOL_BACKEND": cls.tool_backend_token,
+            }),
             cls.state,
             "127.0.0.1",
             0,
