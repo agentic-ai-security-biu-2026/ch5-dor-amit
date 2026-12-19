@@ -114,7 +114,7 @@ def _validate_args(args: object, incident_id: str) -> dict:
 
 def _validate_common(body: dict) -> tuple[str, dict]:
     incident_id = body["incident_id"]
-    if not isinstance(incident_id, str) or not INCIDENT_ID_RE.match(incident_id):
+    if not isinstance(incident_id, str) or not INCIDENT_ID_RE.fullmatch(incident_id):
         raise ValidationError("incident_id must be canonical inc-<12-64 lowercase hex>")
     if body["service"] != SERVICE_NAME:
         raise ValidationError("service must be payment-worker")

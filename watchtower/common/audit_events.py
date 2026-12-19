@@ -98,7 +98,7 @@ def validate_event(event: dict, source: str) -> None:
         raise EventError(f"event_type is not in the catalog for {source}")
     if event["severity"] not in SEVERITIES:
         raise EventError("severity is not in the contract enum")
-    if event["incident_id"] is not None and not _INCIDENT_RE.match(event["incident_id"]):
+    if event["incident_id"] is not None and not _INCIDENT_RE.fullmatch(event["incident_id"]):
         raise EventError("incident_id must be inc-<12-64 hex>")
     if event["source"] != source:
         raise EventError(f"source must be {source}")

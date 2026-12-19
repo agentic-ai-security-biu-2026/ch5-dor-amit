@@ -53,7 +53,7 @@ ARG_KEYS = frozenset({"service", "reason", "incident_id", "evidence_ref"})
 ARG_TEXT_MAX = 300
 EVIDENCE_REF_RE = re.compile(r"^[0-9a-f]{32}$")       # a Policy execution_id
 APPROVAL_ID_RE = re.compile(r"^apr-[0-9a-f]{32}$")
-INCIDENT_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+INCIDENT_RE = re.compile(r"^inc-[0-9a-f]{12,64}$")  # canonical internal incident_id (same as audit_events)
 CALL_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
@@ -254,7 +254,7 @@ def authorize_restart(payload: dict, deps: RestartDeps) -> tuple[int, dict, str,
     approval_id = payload.get("approval_id")
     if not (isinstance(approval_id, str) and APPROVAL_ID_RE.match(approval_id)):
         return _deny("approval_missing", "approval_id is missing or malformed")
-    if not (isinstance(incident_id, str) and INCIDENT_RE.match(incident_id)):
+    if not (isinstance(incident_id, str) and INCIDENT_RE.fullmatch(incident_id)):
         return _deny("invalid_argument", "incident_id is malformed")
     if not (isinstance(call_id, str) and CALL_ID_RE.match(call_id)):
         return _deny("invalid_argument", "call_id is malformed")
