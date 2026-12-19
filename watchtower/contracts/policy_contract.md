@@ -72,6 +72,8 @@ Exactly one decision per parsed request: `allow` or `deny`. The engine checks in
 | `unknown_tool` | deny | Tool is not one of the three read-only tools. |
 | `tool_not_enabled` | deny | `restart_service`. Always denied in this build, regardless of any approval. |
 | `wrong_service` | deny | `args.service` missing or not `payment-worker`. |
+| `rate_limited` | deny | Layer 7. Per-identity token bucket is empty. Checked after identity, before the body is parsed. Denied calls spend a token too. Never forwarded. |
+| `circuit_open` | deny | Layer 7. Gateway circuit breaker is open or half-open with a trial in flight. Never forwarded. Read-only tools only. |
 
 Allowed read-only tools and argument names (final, mirrors Tool Contract v1):
 
@@ -105,7 +107,7 @@ Every response to `POST /tools/call` (including 400, 401 and 404) has these fiel
 | Outcome | Status | Meaning |
 |---|---|---|
 | `EXECUTED` | 200 **and** the body has `ok` exactly `true` **and** `result` as a JSON object | The gateway and backend returned a valid success. A 200 that fails either test is not EXECUTED: it is returned as 502 with `outcome: UNKNOWN`. |
-| `DENIED` | 403 | The tool did not run. Either Policy denied it (`decision: deny`), or a downstream layer refused it (`decision: allow`, e.g. `tool_disabled` from the Tool Backend). |
+| `DENIED` | 403, or Layer 7 429 `rate_limited` / 503 `circuit_open` | The tool did not run. Either Policy denied it (`decision: deny`), or a downstream layer refused it (`decision: allow`, e.g. `tool_disabled` from the Tool Backend). Layer 7 refusals are `decision: deny` and never reach the gateway. |
 | `REJECTED` | other 4xx | The request was refused before the tool ran (400, 401, 404, or a non-403 4xx from the gateway). |
 | `UNKNOWN` | any 5xx, or a timeout | The tool may or may not have run. **Outcome cannot be verified.** Do not auto-retry a non-read-only call. |
 
@@ -119,6 +121,8 @@ Every response to `POST /tools/call` (including 400, 401 and 404) has these fiel
 | 403 | Policy denial. The gateway is not contacted. | `deny` | `DENIED` | `policy_denied` |
 | 403 | Allowed; gateway or backend refused (e.g. `tool_disabled`). | `allow` | `DENIED` | from downstream |
 | 404 | Path other than `/tools/call` (for POST) or `/healthz` (for GET). | `null` | `REJECTED` | `invalid_request` |
+| 429 | Layer 7: per-identity rate limit exceeded. Sent with `Retry-After` (seconds). Gateway not contacted. `retryable: true`. | `deny` | `DENIED` | `rate_limited` |
+| 503 | Layer 7: gateway circuit open (or a half-open trial is in flight). Sent with `Retry-After`. Gateway not contacted. `retryable: true`. | `deny` | `DENIED` | `circuit_open` |
 | 500 | Gateway rejected Policy's token (gateway 401), or an unexpected error occurred while forwarding. | `allow` | `UNKNOWN` | `internal_error` |
 | 502 | Gateway returned a non-JSON response, or a 200 that is not a valid success (`ok` not `true`, or no `result` object). | `allow` | `UNKNOWN` | `internal_error` |
 | 503 | Gateway unreachable, connection failed, or timed out (10 s). | `allow` | `UNKNOWN` | `gateway_unavailable` (`retryable: true`, read-only tools only) |
