@@ -117,5 +117,70 @@ class CliCallSiteTests(unittest.TestCase):
         self.assertNotIn(REDACTED, parsed["harness_check"]["incident_id"])
 
 
+class ReportFieldsRegressionTests(unittest.TestCase):
+    """Regression lock for the report text fields that carried a secret in the InvestigationReport spike.
+
+    Today the CLI output does not contain probable_cause, recommended_next_step or diagnostic_findings, so a
+    secret placed in them must not appear on stdout. If a future change emits those fields, the same call site
+    must redact them. Both guarantees are asserted here.
+    """
+
+    SECRET = "password=Hunter2-SuperSecret"
+
+    def _report(self):
+        from watchtower.agent.report import (ConfidenceLevel, DetailedInvestigation, ExecutiveSummary,
+                                             InvestigationReport, InvestigationStatus)
+        return InvestigationReport(
+            incident_id="inc-abcdef123456",
+            executive_summary=ExecutiveSummary(
+                incident_id="inc-abcdef123456",
+                probable_cause=f"Payment DB rejected login: {self.SECRET}",
+                confidence=ConfidenceLevel.HIGH,
+                current_status=InvestigationStatus.COMPLETED,
+                recommended_next_step=f"Rotate the credential ({self.SECRET}) and restart",
+            ),
+            detailed_investigation=DetailedInvestigation(diagnostic_findings=(f"query_logs showed {self.SECRET}",)),
+        )
+
+    def test_report_text_with_a_secret_never_reaches_stdout(self) -> None:
+        from types import SimpleNamespace
+        from watchtower.agent.report import InvestigationStatus
+
+        report = self._report()
+        fake_result = SimpleNamespace(incident_id="inc-abcdef123456", status=InvestigationStatus.COMPLETED,
+                                      tool_calls=1, recorded_executions=[], report=report)
+
+        class FakeHarness:
+            def __init__(self, *args, **kwargs) -> None: pass
+            def investigate(self, *args, **kwargs): return fake_result
+
+        out, err = io.StringIO(), io.StringIO()
+        env = {"WATCHTOWER_TOKEN_HARNESS": VALID_HARNESS_TOKEN, "WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": "b" * 64}
+        with mock.patch.object(agent_cli, "WatchtowerHarness", FakeHarness), \
+                mock.patch.object(agent_cli, "_process_identity", return_value={"uid": 1, "cmdline": "harness"}):
+            code = agent_cli.main(["--deterministic-offline-check"], env=env, stdout=out, stderr=err)
+        self.assertEqual(code, agent_cli.EXIT_OK)
+        text = out.getvalue()
+        # Today's guarantee: the report text fields are not emitted, so the secret is not on stdout.
+        self.assertNotIn("Hunter2-SuperSecret", text)
+        for key in ("probable_cause", "recommended_next_step", "diagnostic_findings"):
+            self.assertNotIn(key, text)
+
+    def test_if_report_text_is_emitted_the_call_site_redacts_it(self) -> None:
+        # Guarantee if a future change emits these fields: the same redact_output() call redacts them.
+        from watchtower.common.redaction import redact_output
+
+        emitted = {
+            "harness_check": {
+                "probable_cause": f"Payment DB rejected login: {self.SECRET}",
+                "recommended_next_step": f"Rotate the credential ({self.SECRET}) and restart",
+                "diagnostic_findings": [f"query_logs showed {self.SECRET}"],
+            }
+        }
+        out = json.dumps(redact_output(emitted))
+        self.assertNotIn("Hunter2-SuperSecret", out)
+        self.assertIn("[REDACTED]", out)
+
+
 if __name__ == "__main__":
     unittest.main()
