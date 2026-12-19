@@ -239,5 +239,22 @@ Full-suite run on `29da218`: `python -m unittest discover -s tests -t .` → Ran
       - `watchtower-harness` → Policy TLS (`172.28.10.10:8443`): **PASS** (`TLSv1.3`); authenticated read-only `query_logs` through Policy: **PASS** (HTTP `200`, `outcome=EXECUTED`).
       - `watchtower-harness` → Audit TLS ingress (`172.28.13.10:8443`): **PASS** (blocked, `connect_ex=13`).
       - `watchtower-harness` → Audit backend (`172.28.14.10:8095`): **PASS** (blocked, `connect_ex=13`).
-  - **Pending:** WP8-A4 producer client wiring (`policy_enforcement`, `approval_interface`, `mcp_gateway`, `tool_backend`, Harness relay).
+  - **WP8-A4 (Producer wiring & E2E, `feat/wp8-a4a..a4f`):**
+    - **A4a (`2b04443`):** Shared `watchtower/common/audit_queue.py`, Rev 4 13-event `audit_events.py`, and immutable-snapshot `BestEffortAuditEmitter` (anti-recursive, zero `common → agent` import).
+    - **A4b (`8a5f03c`, PR #25):** Policy `POST /internal/audit-reports` relay, independent rate/concurrency guard (`503 audit_unavailable`, no `429`), exact-match Nginx route, and Rev 4 §3.4.5 MVP clarifications.
+    - **A4c (`79cbd8e`, PR #26):** Harness `HttpAuditRelaySink` (at-most-once, no auto-retry, zero direct Audit creds) and lifecycle reporting (`input_trust_rejected`, `harness_investigation_observed`).
+    - **A4d (`6c94e67`, PR #27):** Shared `X-Watchtower-Call-Id` / `X-Watchtower-Incident-Id` headers (duplicate/malformed/missing rejected `400`), Policy/Gateway/Backend `BestEffortAuditEmitter` wiring, unchanged tool JSON & Layer 7 controls.
+    - **A4e (`e942d06`):** Approval periodic `OutboxReplayWorker` with bounded idempotent shutdown via `_ApprovalHTTPServer.server_close()`, auth/error emitter wiring, and real-Audit SQLite E2E (`tests/integration/test_wp8_audit_e2e.py`).
+    - **A4f (current branch — live host verification & relay probe PASS; `L5-ISO-01` PENDING):**
+      - **Real Audit latency benchmark** (100 new `POST /audit/events`, WAL + `synchronous=FULL`, 5 warmup excluded, 0 errors, loopback): `min=6.39ms`, `p50=15.59ms`, `p95=32.39ms`, `p99=43.20ms`, `max=44.35ms`.
+      - **Finalized timeout ladder** (`tests/integration/test_audit_relay_timeouts.py`): Policy→Audit `3.0s` < Sidecar `5.0s` < Harness HTTP `7.0s`; separate queue flush deadline `2.0s`.
+      - **Host-side runtime verification (`./infra/scripts/verify_wp8_a4f.sh`, default read-only mode):**
+        - Step 1 (`policy-tls-nginx.conf` syntax via `nginx-unprivileged -t`): **PASS**.
+        - Step 2 (Audit network isolation & ports): **PASS** — zero host-published ports on Audit & Audit TLS; `watchtower_wt_audit_ingress` has exactly 5 authorized containers (Approval, MCP Gateway, Tool Backend, Policy, Audit TLS); `watchtower_wt_audit_link` has only Audit & Audit TLS.
+        - Step 3 (OpenShell Harness policy integrity): **PASS** — local `infra/egress/harness-policy.yaml` file SHA-256 `24f9fc19b9f21e0219f122846c13f9f5ea634ef4721449d5253c972397be1030`; active OpenShell effective policy hash `d0be05ea8d14c8deaeb581f31e031050fb88c6753904348aec09dda9fadc020d` (distinct hashes, both match WP7 baselines).
+        - Step 4 (Policy TLS Sidecar negative routes): **PASS** — rejects unsupported HTTP methods and unrelated paths.
+        - Services healthy after update: `watchtower-tool-backend`, `watchtower-mcp-gateway`, `watchtower-policy`, `watchtower-policy-tls`, `watchtower-approval`, `watchtower-audit`, `watchtower-audit-tls`.
+      - **Authenticated live relay submission (`./infra/scripts/verify_wp8_a4f.sh --submit-relay-probe`, executed once):** **PASS** — `event_id=evt-c6b9394e5934f990ffa0111c7807d371` accepted (do not rerun; immutable append-only record).
+      - **Read-only Policy receipt verification (`GET /audit/receipts/evt-c6b9394e5934f990ffa0111c7807d371`):** **PASS** (HTTP `200`) — `ok=true`, `durable_ack=true`, `status=durably_persisted`, `ack_id=ack-1ded7fa23a093f646396145385c7e89b`, `payload_sha256=2d52f39a9800a3c4d0c35c7b489de3c535f62df46e4be39a7655e92acf208ac5`, `persisted_at_utc=2026-12-19T22:01:20Z`, `event_type=harness_investigation_observed`, `authenticated_source=policy_enforcement`, `incident_id=inc-a4f000000001`.
+      - **Pending:** `L5-ISO-01` single-layer isolation probe — requires a separate isolated test environment (never on the live stack).
   - **`restart_service` remains disabled (`RESTART_PATH_ENABLED = False`).**

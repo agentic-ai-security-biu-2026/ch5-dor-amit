@@ -251,3 +251,21 @@ docker compose -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yam
 - **Isolated from Audit:** `watchtower-harness` (zero Audit route, token, or OpenShell egress change) and `watchtower-monitoring`.
 - **Dedicated Audit CA:** `infra/scripts/gen_audit_tls_certs.sh` generates `infra/egress/audit-certs/` (mode `0700`, gitignored & dockerignored) with `SAN=DNS:watchtower-audit-tls,IP:172.28.13.10`, completely separate from WP7's Policy CA.
 - **Verification status:** Offline Compose/Nginx invariants, `gen_audit_tls_certs.sh` permissions/SANs, and live loopback TLS 1.2/1.3 handshake tests (`tests/integration/test_audit_runtime_config.py`) are implemented. Live Docker container startup, restart/recreation persistence, and inter-container isolation probes require running Docker on the host (unavailable inside the sandbox).
+
+---
+
+## M. Harness Relay Route & Finalized Timeout Budget (WP8-A4b–A4f)
+
+- **Policy TLS Sidecar (`infra/egress/policy-tls-nginx.conf`):** Exposes **only** exact-match `POST /tools/call` (`64k`, `proxy_read_timeout 12s`) and exact-match `POST /internal/audit-reports` (`8k`, `proxy_read_timeout 5s`), both proxying to fixed upstream `http://172.28.11.10:8093`. All other methods/paths return `403`/`404`/`405`. **`infra/egress/harness-policy.yaml` is unchanged** (file SHA-256 `24f9fc19b9f21e0219f122846c13f9f5ea634ef4721449d5253c972397be1030`; active OpenShell effective policy prefix `d0be05ea`).
+- **Measured local Audit latency** (100 new `POST /audit/events` commits, WAL + `synchronous=FULL`, 5 warmup excluded, 0 errors, loopback SQLite): `min=6.39ms`, `p50=15.59ms`, `p95=32.39ms`, `p99=43.20ms`, `max=44.35ms`.
+- **Finalized relay timeout budget** (enforced by `tests/integration/test_audit_relay_timeouts.py`):
+  - Policy → Audit forward: **`3.0s`** (`watchtower/policy/audit_relay.py`)
+  - Policy TLS Sidecar `proxy_read_timeout`: **`5.0s`** (`infra/egress/policy-tls-nginx.conf`)
+  - Harness → Policy HTTP relay client: **`7.0s`** (`watchtower/agent/audit_relay_sink.py`)
+  - Harness queue shutdown/flush deadline (separate from HTTP timeout): **`2.0s`**
+- **Verification boundary:**
+  - *Verified offline / local real Audit SQLite:* WP8-A4a–A4e suites, timeout/Nginx invariants, and loopback latency benchmark.
+  - *Verified on Docker/OpenShell host (`./infra/scripts/verify_wp8_a4f.sh`, default read-only mode):* `policy-tls-nginx.conf` syntax valid; zero host-published ports on Audit & Audit TLS; `watchtower_wt_audit_ingress` limited to the 5 authorized containers (Approval, MCP Gateway, Tool Backend, Policy, Audit TLS); `watchtower_wt_audit_link` limited to Audit & Audit TLS; local `infra/egress/harness-policy.yaml` file SHA-256 (`24f9fc19b9f21e0219f122846c13f9f5ea634ef4721449d5253c972397be1030`) and active OpenShell effective policy hash (`d0be05ea8d14c8deaeb581f31e031050fb88c6753904348aec09dda9fadc020d`) both match WP7 baselines; Policy TLS Sidecar rejects unsupported methods and unrelated paths; all 7 runtime services healthy (`watchtower-tool-backend`, `watchtower-mcp-gateway`, `watchtower-policy`, `watchtower-policy-tls`, `watchtower-approval`, `watchtower-audit`, `watchtower-audit-tls`).
+  - *Verified live authenticated relay submission (`./infra/scripts/verify_wp8_a4f.sh --submit-relay-probe`, executed once):* **PASS** — `event_id=evt-c6b9394e5934f990ffa0111c7807d371` accepted (immutable append-only record).
+  - *Verified live read-only receipt retrieval (`GET /audit/receipts/evt-c6b9394e5934f990ffa0111c7807d371`):* **PASS** (HTTP `200`) — `durable_ack=true`, `status=durably_persisted`, `ack_id=ack-1ded7fa23a093f646396145385c7e89b`, `payload_sha256=2d52f39a9800a3c4d0c35c7b489de3c535f62df46e4be39a7655e92acf208ac5`, `persisted_at_utc=2026-12-19T22:01:20Z`, `event_type=harness_investigation_observed`, `authenticated_source=policy_enforcement`, `incident_id=inc-a4f000000001`.
+  - *Still PENDING (Layer 5 closure):* Formal `L5-ISO-01` single-layer isolation probe (must run in a separate isolated test environment, never on the live stack).
