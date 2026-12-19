@@ -41,6 +41,8 @@ from watchtower.agent import (
     verify_report_claims,
 )
 from watchtower.common.redaction import redact_output
+from .audit_relay_sink import DEFAULT_RELAY_CLOSE_DEADLINE_SECONDS, create_harness_audit_reporter
+from .audit_reporter import AuditReporter, NoOpReporter
 from watchtower.context import ContractAlertValidator
 from watchtower.contracts import ToggleConfigError, load_service_toggles
 from watchtower.llm import (
@@ -221,6 +223,7 @@ def main(
     *,
     env: Mapping[str, str] | None = None,
     policy_mediator_factory: Callable[[Mapping[str, str]], PolicyMediator] | None = None,
+    audit_reporter: AuditReporter | None = None,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
 ) -> int:
@@ -244,15 +247,22 @@ def main(
             policy_cfg = PolicyClientConfig.from_env(active_env)
             policy_mediator: PolicyMediator = HttpPolicyClient(policy_cfg)
             policy_endpoint: str | None = policy_mediator.endpoint_url
+            active_reporter: AuditReporter = (
+                audit_reporter
+                if audit_reporter is not None
+                else create_harness_audit_reporter(policy_cfg)
+            )
         else:
             policy_mediator = policy_mediator_factory(active_env)
             policy_endpoint = getattr(policy_mediator, "endpoint_url", None)
+            active_reporter = audit_reporter if audit_reporter is not None else NoOpReporter()
 
         harness = WatchtowerHarness(
             llm_adapter=llm_adapter,
             policy_mediator=policy_mediator,
             toggles=toggles,
             alert_validator=ContractAlertValidator(),
+            audit_reporter=active_reporter,
         )
     except (
         _CLIConfigError,
@@ -282,6 +292,11 @@ def main(
     except Exception:  # noqa: BLE001
         _emit_error(err_stream, "Unexpected internal error during Harness execution.", active_env)
         return EXIT_FAILURE
+    finally:
+        try:
+            active_reporter.close(deadline_seconds=DEFAULT_RELAY_CLOSE_DEADLINE_SECONDS)
+        except Exception:  # noqa: BLE001 - best-effort flush never affects exit status
+            pass
 
     output: dict[str, object] = {
         "process": _process_identity(),
