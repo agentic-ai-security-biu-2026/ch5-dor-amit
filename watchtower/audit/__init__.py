@@ -29,17 +29,31 @@ from .events import (
     validate_event_id,
     validate_event_request,
 )
+from .server import (
+    DEFAULT_HOST,
+    DEFAULT_PORT,
+    AuditConfigError,
+    AuditHTTPServer,
+    AuditServiceConfig,
+    create_server,
+    load_config,
+)
 from .store import DB_FILE_MODE, DIR_MODE, AuditStore
 
 __all__ = [
     "ACTOR_PROVENANCES",
     "ALLOWED_REQUEST_FIELDS",
     "ANONYMOUS_TEST_IDENTITY",
+    "AuditConfigError",
     "AuditError",
+    "AuditHTTPServer",
     "AuditReceipt",
+    "AuditServiceConfig",
     "AuditStore",
     "DB_FILE_MODE",
     "DECISIONS",
+    "DEFAULT_HOST",
+    "DEFAULT_PORT",
     "DIR_MODE",
     "DurableAck",
     "EVENT_TYPES",
@@ -58,6 +72,8 @@ __all__ = [
     "ValidatedAuditEvent",
     "canonical_json_bytes",
     "compute_payload_sha256",
+    "create_server",
+    "load_config",
     "parse_and_validate_event",
     "parse_strict_json_object",
     "validate_event_id",

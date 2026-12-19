@@ -49,9 +49,10 @@ if ANONYMOUS_TEST_IDENTITY in TOKEN_ENV or ANONYMOUS_TEST_IDENTITY in CALL_EDGES
         ANONYMOUS_TEST_IDENTITY in receivers for receivers in CALL_EDGES.values()):
     raise RuntimeError("anonymous_test must not be a configured identity")
 
-# Toggles this build actually implements. tool_policy is in scope only for policy_enforcement
-# (scope is enforced by load_service_toggles). Any other disabled layer is refused at startup.
-IMPLEMENTED_TOGGLES = frozenset({LayerId.IDENTITY, LayerId.TOOL_POLICY})
+# Toggles this build actually implements. tool_policy is in scope only for policy_enforcement;
+# audit is in scope only for audit_service (scope is enforced by load_service_toggles).
+# Any other disabled layer is refused at startup.
+IMPLEMENTED_TOGGLES = frozenset({LayerId.IDENTITY, LayerId.TOOL_POLICY, LayerId.AUDIT})
 
 
 class IdentityConfigError(RuntimeError):
