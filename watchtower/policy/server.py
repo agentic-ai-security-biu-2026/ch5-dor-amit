@@ -56,6 +56,7 @@ from urllib.parse import urlsplit
 from watchtower.common.audit_client import AuditClient
 from .receipt_client import ReceiptClient
 
+from . import audit_relay
 from . import restart as restart_path
 from .approval_client import ApprovalClient
 from .engine import ID_RE, decide
@@ -261,14 +262,16 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
     # Layer 7 state is per Policy process (in memory). Tests may inject limiter/breaker with a fake clock.
     limiter = config.get("limiter") or TokenBucketLimiter(**config.get("rate_limit", {}))
     breaker = config.get("breaker_guard") or CircuitBreaker(**config.get("breaker", {}))
+    relay_guard = config.get("relay_guard") or audit_relay.RelayRateAndConcurrencyGuard()
+    relay_audit = config.get("relay_audit", config.get("audit"))
+    relay_timeout = config.get("relay_timeout", audit_relay.PROVISIONAL_AUDIT_TIMEOUT_SECONDS)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args: object) -> None:
             return
 
-        def _reply(self, status: int, body: dict, call_id=None, decision=None, reason=None,
-                   execution_id: str | None = None, headers: dict | None = None) -> None:
-            raw = json.dumps(_stamp(body, status, call_id, decision, reason, execution_id)).encode()
+        def _send_json(self, status: int, body: dict, headers: dict | None = None) -> None:
+            raw = json.dumps(body).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
@@ -276,6 +279,10 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
                 self.send_header(name, value)
             self.end_headers()
             self.wfile.write(raw)
+
+        def _reply(self, status: int, body: dict, call_id=None, decision=None, reason=None,
+                   execution_id: str | None = None, headers: dict | None = None) -> None:
+            self._send_json(status, _stamp(body, status, call_id, decision, reason, execution_id), headers=headers)
 
         def do_GET(self) -> None:  # noqa: N802
             if self.path == "/healthz":
@@ -289,6 +296,23 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
             return self._reply(404, _error(None, "invalid_request", "not found", False))
 
         def do_POST(self) -> None:  # noqa: N802
+            if self.path == audit_relay.RELAY_PATH:
+                try:
+                    length = parse_content_length(self.headers, audit_relay.MAX_RELAY_BODY_BYTES)
+                except BodyLengthError as err:
+                    self.close_connection = True
+                    return self._send_json(400, audit_relay.relay_error("invalid_request", str(err), False))
+                raw = self.rfile.read(length)
+                identity = inbound.identify(self.headers.get("Authorization"))
+                log_identity_check(SERVICE, self.path, identity)
+                status, body = audit_relay.handle_relay_request(
+                    raw,
+                    identity=identity,
+                    guard=relay_guard,
+                    audit_client=relay_audit,
+                    timeout=relay_timeout,
+                )
+                return self._send_json(status, body)
             # Read the body before any early response (see tools/server.py).
             try:
                 length = parse_content_length(self.headers, MAX_BODY_BYTES)

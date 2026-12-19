@@ -284,6 +284,14 @@ Matches `policy/server.py`'s existing error/status conventions (`policy_contract
 
 > **Timeout ordering (no concrete numbers frozen before measurement):** Harness relay client timeout `>` Sidecar relay `proxy_read_timeout` `>` Policy→Audit forwarding timeout (recommended `3s–5s` pending SQLite `synchronous=FULL` latency measurement).
 
+#### 3.4.5 Owner A Implementation Clarifications (MVP — WP8-A4b)
+
+These clarifications record finalized MVP behavior without changing the frozen 13-event catalog or the §3.4.3 request schema:
+
+- **Best-effort relay idempotency:** Harness submits each queued report **at most once** and must not automatically retry a failed or timed-out relay request. Policy generates a fresh server-side `event_id` for each accepted `POST /internal/audit-reports` and uses that same `event_id` and canonical payload throughout that single relay operation. Audit's `200 idempotent_replay` applies only when Audit receives the same `event_id` again. Two identical Harness `POST`s are distinct reports with distinct `event_id`s; an ambiguous post-commit timeout may therefore result in a duplicate if separately resubmitted. No `Idempotency-Key`, client-supplied `event_id`, or exactly-once claim is added for this MVP.
+- **Relay saturation response:** When the independent relay per-identity rate/concurrency guard rejects a request, Policy returns HTTP **`503`** with `error.code = "audit_unavailable"` and `error.retryable = true` (**no HTTP `429`**). `retryable = true` classifies the failure as transient only and does not authorize automatic Harness retries in this MVP. The relay guard remains isolated from `/tools/call`'s Layer 7 `TokenBucketLimiter` and `CircuitBreaker`.
+- **Success response schema:** Keep the exact four-field §3.4.4 success response (`ok`, `relayed`, `event_id`, `audit_status: "durably_persisted"`). Do not expose Audit Durable ACK internals (`ack_id`, `payload_sha256`, `durable_ack`, or `persisted_at_utc`).
+
 ---
 
 ## 4. Durable ACK Contract and Read-Only Receipt Verification
