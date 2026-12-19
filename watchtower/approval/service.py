@@ -170,9 +170,10 @@ def _evaluate(row: dict | None, request: dict, now: str) -> str | None:
     return None
 
 
-def _deny(reason: str, message: str, status: int | None = None) -> tuple[int, dict]:
+def _deny(reason: str, message: str, status: int | None = None, retryable: bool | None = None) -> tuple[int, dict]:
     status = status if status is not None else REASON_STATUS.get(reason, DENY_STATUS)
-    retryable = reason == "audit_ack_missing"
+    if retryable is None:  # default: only a missing create/consume ACK is marked retryable
+        retryable = reason == "audit_ack_missing"
     return status, {"ok": False, "decision": "deny", "reason_code": reason,
                     "error": {"code": reason, "message": message, "retryable": retryable}}
 
@@ -353,7 +354,7 @@ class ApprovalService:
             if receipt is None:
                 return _deny("audit_ack_missing",
                              "approval consumed locally but no Audit ACK yet; the outbox will retry; "
-                             "Policy must not call the backend", 503)
+                             "Policy must not call the backend", 503, retryable=False)
             # Only a verified ACK got us here. Policy does not trust this value: it looks the event up by
             # event_id on audit_service (audit contract 4.2) and recomputes every binding field itself.
             return 200, {"ok": True, "decision": "allow", "approval": row,

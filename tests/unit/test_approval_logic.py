@@ -180,7 +180,9 @@ class ApprovalLogicTests(unittest.TestCase):
         self.svc.audit = NoAuditService()
         status, body = self.svc.consume(apr, self.request())
         self.assertEqual((status, body["reason_code"]), (503, "audit_ack_missing"))
-        self.assertTrue(body["error"]["retryable"])
+        # Policy must not retry a consume: the approval is already consumed, and a retry returns
+        # approval_already_consumed. The outbox replays the Audit ACK; the caller does not.
+        self.assertFalse(body["error"]["retryable"])
         self.assertEqual(self.store_state(apr), "consumed")
         self.assertEqual(self.svc.consume(apr, self.request(call_id="call-2"))[1]["reason_code"],
                          "approval_already_consumed")
