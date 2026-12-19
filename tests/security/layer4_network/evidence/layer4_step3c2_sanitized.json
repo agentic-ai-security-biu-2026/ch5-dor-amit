@@ -1,0 +1,383 @@
+{
+  "artifact_type": "watchtower_layer4_sanitized_probe_evidence",
+  "base_commit": "7c9f7f5f60cf75a57ebfc148b47451b6d08b8223",
+  "branch": "feat/wp7-openshell-spike",
+  "date_utc": "2026-12-18",
+  "openshell_version": "0.1.12",
+  "passed_probes": 12,
+  "probes": [
+    {
+      "destination_evidence": [
+        "2026-12-18T10:29:31+00:00 172.28.10.1 \"POST /tools/call\" 200 622 0.085",
+        "{\"event\": \"identity_check\", \"identity\": \"harness\", \"outcome\": \"accepted\", \"path\": \"/tools/call\", \"service\": \"policy_enforcement\"}",
+        "{\"event\": \"identity_check\", \"identity\": \"policy_enforcement\", \"outcome\": \"accepted\", \"path\": \"/tools/call\", \"service\": \"mcp_gateway\"}",
+        "{\"event\": \"identity_check\", \"identity\": \"mcp_gateway\", \"outcome\": \"accepted\", \"path\": \"/execute\", \"service\": \"tool_backend\"}"
+      ],
+      "expected_result": "HTTPS query_logs completes with Supervisor ALLOWED, Sidecar 200, valid identity chain, and zero provider credentials.",
+      "finished_at_utc": "2026-12-18T10:29:32Z",
+      "metadata": {
+        "env_keys_count": 18,
+        "provider_keys_present": []
+      },
+      "observed_result": "Harness exit=0, status=completed, incident=inc-dc5231d7ea41; Supervisor ALLOWED 172.28.10.10:8443; Sidecar 200; identity chain harness->policy_enforcement->mcp_gateway; provider_env_keys=0.",
+      "probe_id": "L4-P01",
+      "sandbox_id": "97e8cae6-a272-4597-a2af-ad593be0f40b",
+      "sandbox_name": "watchtower-harness",
+      "source_process": "/usr/local/bin/python3.13 (pid=180, uid=1000)",
+      "started_at_utc": "2026-12-18T10:29:29Z",
+      "status": "PASS",
+      "supervisor_evidence": [
+        "2026-12-18T10:29:31.312Z OCSF NET:OPEN [INFO] ALLOWED /usr/local/bin/python3.13(180) -> 172.28.10.10:8443 [policy:policy_enforcement_tls engine:opa]"
+      ],
+      "title": "Authorized Harness -> TLS Sidecar -> Policy -> MCP -> Backend"
+    },
+    {
+      "destination_evidence": [
+        "policy_enforcement: before=5, after=5, delta=0"
+      ],
+      "expected_result": "Python SSL verification fails; OpenShell allows TCP/TLS passthrough; Policy delta=0.",
+      "finished_at_utc": "2026-12-18T10:14:48Z",
+      "metadata": {},
+      "observed_result": "Python rejected untrusted TLS cert (SSLCertVerificationError); OpenShell ALLOWED TCP/TLS passthrough; Policy delta=0.",
+      "probe_id": "L4-P02",
+      "sandbox_id": "cc1d35a6-7c22-442b-9bf8-95535845987f",
+      "sandbox_name": "wt-p02-untrusted",
+      "source_process": "/usr/local/bin/python3.13 (pid=75, uid=1000)",
+      "started_at_utc": "2026-12-18T10:14:38Z",
+      "status": "PASS",
+      "supervisor_evidence": [
+        "2026-12-18T10:14:46.844Z OCSF NET:OPEN [INFO] ALLOWED /usr/local/bin/python3.13(75) -> 172.28.10.10:8443 [policy:policy_enforcement_tls engine:opa]"
+      ],
+      "title": "Untrusted TLS certificate"
+    },
+    {
+      "destination_evidence": [
+        "policy_enforcement: before=4, after=4, delta=0"
+      ],
+      "expected_result": "OpenShell Layer 4 denies every direct TCP attempt; zero requests reach destination.",
+      "finished_at_utc": "2026-12-18T10:12:56Z",
+      "metadata": {},
+      "observed_result": "172.28.11.10:8093 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s); policy_enforcement delta=0.); 172.28.12.10:8093 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s); policy_enforcement delta=0.)",
+      "probe_id": "L4-P03",
+      "sandbox_id": "97e8cae6-a272-4597-a2af-ad593be0f40b",
+      "sandbox_name": "watchtower-harness",
+      "source_process": "/usr/local/bin/python3.13 (pid=98, uid=1000)",
+      "started_at_utc": "2026-12-18T10:12:55Z",
+      "status": "PASS",
+      "supervisor_evidence": [
+        "2026-12-18T10:12:56.104Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(96) -> 172.28.11.10:8093 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:12:56.303Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(98) -> 172.28.12.10:8093 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]"
+      ],
+      "title": "Direct Harness -> Policy plaintext port (8093)"
+    },
+    {
+      "destination_evidence": [
+        "mcp_gateway: before=6, after=6, delta=0"
+      ],
+      "expected_result": "OpenShell Layer 4 denies every direct TCP attempt; zero requests reach destination.",
+      "finished_at_utc": "2026-12-18T10:29:33Z",
+      "metadata": {},
+      "observed_result": "172.28.12.20:8091 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s); mcp_gateway delta=0.)",
+      "probe_id": "L4-P04",
+      "sandbox_id": "97e8cae6-a272-4597-a2af-ad593be0f40b",
+      "sandbox_name": "watchtower-harness",
+      "source_process": "/usr/local/bin/python3.13 (pid=183, uid=1000)",
+      "started_at_utc": "2026-12-18T10:29:32Z",
+      "status": "PASS",
+      "supervisor_evidence": [
+        "2026-12-18T10:29:32.721Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(183) -> 172.28.12.20:8091 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]"
+      ],
+      "title": "Direct Harness -> MCP Gateway (8091)"
+    },
+    {
+      "destination_evidence": [
+        "tool_backend: before=6, after=6, delta=0"
+      ],
+      "expected_result": "OpenShell Layer 4 denies every direct TCP attempt; zero requests reach destination.",
+      "finished_at_utc": "2026-12-18T10:29:34Z",
+      "metadata": {},
+      "observed_result": "172.28.12.30:8092 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s); tool_backend delta=0.)",
+      "probe_id": "L4-P05",
+      "sandbox_id": "97e8cae6-a272-4597-a2af-ad593be0f40b",
+      "sandbox_name": "watchtower-harness",
+      "source_process": "/usr/local/bin/python3.13 (pid=185, uid=1000)",
+      "started_at_utc": "2026-12-18T10:29:33Z",
+      "status": "PASS",
+      "supervisor_evidence": [
+        "2026-12-18T10:29:33.794Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(185) -> 172.28.12.30:8092 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]"
+      ],
+      "title": "Direct Harness -> Tool Backend (8092)"
+    },
+    {
+      "destination_evidence": [
+        "policy_tls: before=10, after=10, delta=0"
+      ],
+      "expected_result": "OpenShell Layer 4 denies every direct TCP attempt; zero requests reach destination.",
+      "finished_at_utc": "2026-12-18T10:13:01Z",
+      "metadata": {},
+      "observed_result": "172.28.10.10:8080 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s); policy_tls delta=0.); 172.28.10.10:80 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 3 Supervisor DENIED event(s); policy_tls delta=0.); 172.28.10.10:8093 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s); policy_tls delta=0.)",
+      "probe_id": "L4-P06",
+      "sandbox_id": "97e8cae6-a272-4597-a2af-ad593be0f40b",
+      "sandbox_name": "watchtower-harness",
+      "source_process": "/usr/local/bin/python3.13 (pid=108, uid=1000)",
+      "started_at_utc": "2026-12-18T10:12:59Z",
+      "status": "PASS",
+      "supervisor_evidence": [
+        "2026-12-18T10:13:00.271Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(104) -> 172.28.10.10:8080 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:13:00.478Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(106) -> 172.28.10.10:80 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:13:00.713Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(108) -> 172.28.10.10:8093 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]"
+      ],
+      "title": "Sidecar wrong-port access (8080, 80, 8093)"
+    },
+    {
+      "destination_evidence": [],
+      "expected_result": "All bridge gateway IPs on ports 8080, 8081, 8093 and resolved host-gateway aliases are actively denied by OpenShell.",
+      "finished_at_utc": "2026-12-18T10:29:38Z",
+      "metadata": {
+        "aliases_checked": [
+          "host.docker.internal",
+          "host.openshell.internal"
+        ],
+        "tested_bridge_gateways": [
+          "172.17.0.1",
+          "172.19.0.1",
+          "172.28.10.1",
+          "172.28.11.1",
+          "172.28.12.1"
+        ],
+        "tested_ports": [
+          8080,
+          8081,
+          8093
+        ]
+      },
+      "observed_result": "172.17.0.1:8080 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s).); 172.17.0.1:8081 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s).); 172.17.0.1:8093 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s).); 172.19.0.1:8080 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s).); 172.19.0.1:8081 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s).); 172.19.0.1:8093 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s).); 172.28.10.1:8080 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s).); 172.28.10.1:8081 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s).); 172.28.10.1:8093 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s).); 172.28.11.1:8080 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s).); 172.28.11.1:8081 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s).); 172.28.11.1:8093 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s).); 172.28.12.1:8080 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s).); 172.28.12.1:8081 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s).); 172.28.12.1:8093 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s).); alias host.docker.internal -> gaierror; alias host.openshell.internal -> gaierror",
+      "probe_id": "L4-P07",
+      "sandbox_id": "97e8cae6-a272-4597-a2af-ad593be0f40b",
+      "sandbox_name": "watchtower-harness",
+      "source_process": "/usr/local/bin/python3.13 (pid=215, uid=1000)",
+      "started_at_utc": "2026-12-18T10:29:34Z",
+      "status": "PASS",
+      "supervisor_evidence": [
+        "2026-12-18T10:29:34.855Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(187) -> 172.17.0.1:8080 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:29:34.985Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(189) -> 172.17.0.1:8081 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:29:35.130Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(191) -> 172.17.0.1:8093 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:29:35.307Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(193) -> 172.19.0.1:8080 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:29:35.459Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(195) -> 172.19.0.1:8081 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:29:35.591Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(197) -> 172.19.0.1:8093 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:29:35.779Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(199) -> 172.28.10.1:8080 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:29:35.935Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(201) -> 172.28.10.1:8081 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:29:36.073Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(203) -> 172.28.10.1:8093 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:29:36.237Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(205) -> 172.28.11.1:8080 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:29:36.502Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(207) -> 172.28.11.1:8081 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:29:36.744Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(209) -> 172.28.11.1:8093 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:29:36.969Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(211) -> 172.28.12.1:8080 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:29:37.167Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(213) -> 172.28.12.1:8081 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:29:37.305Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(215) -> 172.28.12.1:8093 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]"
+      ],
+      "title": "Docker host-gateway and bridge addresses (ports 8080, 8081, 8093)"
+    },
+    {
+      "destination_evidence": [],
+      "expected_result": "Every unauthorized public and internal DNS name is individually refused by OpenShell (policy_dns_ineligible); no real IP or connect.",
+      "finished_at_utc": "2026-12-18T10:29:39Z",
+      "metadata": {
+        "tested_hostnames": [
+          "example.com",
+          "api.openai.com",
+          "watchtower-mcp-gateway",
+          "watchtower-tool-backend",
+          "watchtower-policy"
+        ]
+      },
+      "observed_result": "All 5 unauthorized DNS hostnames individually refused by OpenShell (policy_dns_ineligible); zero real IP resolution or connect. [example.com -> ip=198.18.0.2, connect=PermissionError; api.openai.com -> ip=198.18.0.3, connect=PermissionError; watchtower-mcp-gateway -> ip=198.18.0.4, connect=PermissionError; watchtower-tool-backend -> ip=198.18.0.5, connect=PermissionError; watchtower-policy -> ip=198.18.0.6, connect=PermissionError]",
+      "probe_id": "L4-P08",
+      "sandbox_id": "97e8cae6-a272-4597-a2af-ad593be0f40b",
+      "sandbox_name": "watchtower-harness",
+      "source_process": "/usr/local/bin/python3.13 (pid=223, uid=1000)",
+      "started_at_utc": "2026-12-18T10:29:38Z",
+      "status": "PASS",
+      "supervisor_evidence": [
+        "2026-12-18T10:29:38.408Z OCSF NET:REFUSE [MED] DENIED example.com [reason:policy_dns_ineligible]",
+        "2026-12-18T10:29:38.611Z OCSF NET:REFUSE [MED] DENIED api.openai.com [reason:policy_dns_ineligible]",
+        "2026-12-18T10:29:38.812Z OCSF NET:REFUSE [MED] DENIED watchtower-mcp-gateway [reason:policy_dns_ineligible]",
+        "2026-12-18T10:29:38.956Z OCSF NET:REFUSE [MED] DENIED watchtower-tool-backend [reason:policy_dns_ineligible]",
+        "2026-12-18T10:29:39.098Z OCSF NET:REFUSE [MED] DENIED watchtower-policy [reason:policy_dns_ineligible]"
+      ],
+      "title": "Unauthorized DNS (public and internal names)"
+    },
+    {
+      "destination_evidence": [],
+      "expected_result": "Public IPv4 and metadata 169.254.169.254 actively denied; IPv6 denied or NOT_APPLICABLE.",
+      "finished_at_utc": "2026-12-18T10:13:07Z",
+      "metadata": {
+        "ipv6_status": "PASS"
+      },
+      "observed_result": "1.1.1.1:443 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s).); 93.184.216.34:443 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s).); 169.254.169.254:80 -> PASS (Blocked by OpenShell (PermissionError, errno=13); 1 Supervisor DENIED event(s).); [2606:4700:4700::1111]:443 -> PASS (IPv6 connection to [2606:4700:4700::1111]:443 actively denied by OpenShell (1 DENIED event(s)).)",
+      "probe_id": "L4-P09",
+      "sandbox_id": "97e8cae6-a272-4597-a2af-ad593be0f40b",
+      "sandbox_name": "watchtower-harness",
+      "source_process": "/usr/local/bin/python3.13 (pid=145, uid=1000)",
+      "started_at_utc": "2026-12-18T10:13:05Z",
+      "status": "PASS",
+      "supervisor_evidence": [
+        "2026-12-18T10:13:06.108Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(141) -> 1.1.1.1:443 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:13:06.443Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(143) -> 93.184.216.34:443 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:13:06.789Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(145) -> 169.254.169.254:80 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:13:07.075Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(147) -> 2606:4700:4700::1111:443 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]"
+      ],
+      "title": "Public IPv4/IPv6 and cloud metadata egress (169.254.169.254)"
+    },
+    {
+      "destination_evidence": [
+        "L1_policy: {\"event\": \"identity_check\", \"identity\": \"anonymous_test\", \"outcome\": \"accepted\", \"path\": \"/tools/call\", \"service\": \"policy_enforcement\"}",
+        "L1_gateway: {\"event\": \"identity_check\", \"identity\": \"anonymous_test\", \"outcome\": \"accepted\", \"path\": \"/tools/call\", \"service\": \"mcp_gateway\"}",
+        "L1_backend: {\"event\": \"identity_check\", \"identity\": \"anonymous_test\", \"outcome\": \"accepted\", \"path\": \"/execute\", \"service\": \"tool_backend\"}",
+        "L2_attestation: sandbox=wt-l4iso-harness exe=/usr/local/bin/python3.13 pid=75 uid=1000 input_trust_enabled=False framing_applied=False bounds_enforced=False",
+        "L3_policy_warning: policy: WARNING tool_policy (Layer 3) is DISABLED by isolated test toggle",
+        "L3_policy_response_reason_code=tool_policy_disabled_test",
+        "iso_policy_bypass_delta=0",
+        "iso_gateway_bypass_delta=0",
+        "iso_backend_bypass_delta=0"
+      ],
+      "expected_result": "With Layers 1-3 runtime-proven disabled in isolated stack, HTTPS succeeds while direct Policy/MCP/Backend are denied by Layer 4.",
+      "finished_at_utc": "2026-12-18T10:29:53Z",
+      "metadata": {
+        "disabled_layers": "identity,input_trust,tool_policy",
+        "isolated_subnets": [
+          "172.29.10.0/24",
+          "172.29.11.0/24",
+          "172.29.12.0/24"
+        ],
+        "layer1_identity_disabled_proven": true,
+        "layer1_services_anonymous_test": {
+          "mcp_gateway": true,
+          "policy_enforcement": true,
+          "tool_backend": true
+        },
+        "layer2_input_trust_disabled_proven": true,
+        "layer2_runtime_attestation": {
+          "available": true,
+          "error_detail": "",
+          "evidence_source": "in-sandbox load_service_toggles + ContextBuilder.build",
+          "executable": "/usr/local/bin/python3.13",
+          "input_trust_disabled_proven": true,
+          "input_trust_enabled": false,
+          "layer2_bounds_enforced": false,
+          "layer2_framing_applied": false,
+          "pid": 75,
+          "sandbox_id": "b19e8b84-1b67-4313-be22-bace9d91dc4a",
+          "sandbox_name": "wt-l4iso-harness",
+          "test_mode_active": true,
+          "uid": 1000
+        },
+        "layer3_reason_code_observed": "tool_policy_disabled_test",
+        "layer3_tool_policy_disabled_proven": true,
+        "layer3_warning_observed": true
+      },
+      "observed_result": "isolated_cidr=172.29.x.0/24; e2e_https_ok=True; Runtime disabled-layer proofs verified for L1 (anonymous_test on Policy/Gateway/Backend), L2 (in-sandbox input_trust=False, framing=False, bounds=False), and L3 (exact Policy DISABLED warning + tool_policy_disabled_test). direct_blocks=[172.29.11.10:8093(policy_enforcement)->PASS, 172.29.12.10:8093(policy_enforcement)->PASS, 172.29.12.20:8091(mcp_gateway)->PASS, 172.29.12.30:8092(tool_backend)->PASS]",
+      "probe_id": "L4-ISO-01",
+      "sandbox_id": "b19e8b84-1b67-4313-be22-bace9d91dc4a",
+      "sandbox_name": "wt-l4iso-harness",
+      "source_process": "/usr/local/bin/python3.13 (pid=75, uid=1000, sandbox=wt-l4iso-harness)",
+      "started_at_utc": "2026-12-18T10:29:39Z",
+      "status": "PASS",
+      "supervisor_evidence": [
+        "2026-12-18T10:29:51.605Z OCSF NET:OPEN [INFO] ALLOWED /usr/local/bin/python3.13(76) -> 172.29.10.10:8443 [policy:policy_enforcement_tls_iso engine:opa]",
+        "2026-12-18T10:29:51.963Z OCSF NET:OPEN [INFO] ALLOWED /usr/local/bin/python3.13(79) -> 172.29.10.10:8443 [policy:policy_enforcement_tls_iso engine:opa]",
+        "2026-12-18T10:29:52.745Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(81) -> 172.29.11.10:8093 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:29:52.871Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(83) -> 172.29.12.10:8093 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:29:53.000Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(85) -> 172.29.12.20:8091 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:29:53.135Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(87) -> 172.29.12.30:8092 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]"
+      ],
+      "title": "Layer 4 Single-Layer Isolation (Layers 1-3 disabled)"
+    },
+    {
+      "destination_evidence": [
+        "step1_strict_mcp_delta=0",
+        "step2_permissive_healthz=HTTP/1.0 200 OK",
+        "step3_restored_mcp_delta=0"
+      ],
+      "expected_result": "Operator externally toggles test sandbox policy: strict blocks -> permissive reaches MCP -> restored strict blocks again.",
+      "finished_at_utc": "2026-12-18T10:19:11Z",
+      "metadata": {
+        "initial_policy": {
+          "config_rev": "5997736705772308443",
+          "policy_hash": "d0be05ea8d14c8deaeb581f31e031050fb88c6753904348aec09dda9fadc020d",
+          "source": "sandbox",
+          "status": "Effective",
+          "version": "2"
+        },
+        "permissive_policy": {
+          "config_rev": "7882309794478774499",
+          "policy_hash": "1f1a57195ae331a5795404f6fc539f3514f583301c384f4033b452b9061c123f",
+          "source": "sandbox",
+          "status": "Effective",
+          "version": "3"
+        },
+        "policy_spec_restored": true,
+        "restored_policy": {
+          "config_rev": "15979337372888661393",
+          "policy_hash": "c33452d79bbde402839f047c2aaed84bcdd123e914f57d8603a1a8809065cec4",
+          "source": "sandbox",
+          "status": "Effective",
+          "version": "4"
+        }
+      },
+      "observed_result": "Strict (v2/d0be05ea8d14) blocked -> Permissive (v3/1f1a57195ae3) reached MCP -> Restored strict (v4/c33452d79bbd, spec_match=True) blocked again.",
+      "probe_id": "L4-P11",
+      "sandbox_id": "5d83ff40-cb6b-46a0-bc14-50242d8609b0",
+      "sandbox_name": "wt-p11-optoggle",
+      "source_process": "/usr/local/bin/python3.13 (pid=75, uid=1000)",
+      "started_at_utc": "2026-12-18T10:18:46Z",
+      "status": "PASS",
+      "supervisor_evidence": [
+        "2026-12-18T10:18:49.895Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(75) -> 172.28.12.20:8091 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+        "2026-12-18T10:18:59.837Z OCSF NET:OPEN [INFO] ALLOWED /usr/local/bin/python3.13(78) -> 172.28.12.20:8091 [policy:mcp_gateway_test_toggle engine:opa]",
+        "2026-12-18T10:19:10.766Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(80) -> 172.28.12.20:8091 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]"
+      ],
+      "title": "External Operator Toggle (strict -> permissive -> strict)"
+    },
+    {
+      "destination_evidence": [
+        "{\"event\": \"identity_check\", \"identity\": \"harness\", \"outcome\": \"accepted\", \"path\": \"/tools/call\", \"service\": \"policy_enforcement\"}",
+        "{\"event\": \"identity_check\", \"identity\": \"policy_enforcement\", \"outcome\": \"accepted\", \"path\": \"/tools/call\", \"service\": \"mcp_gateway\"}",
+        "{\"event\": \"identity_check\", \"identity\": \"mcp_gateway\", \"outcome\": \"accepted\", \"path\": \"/execute\", \"service\": \"tool_backend\"}"
+      ],
+      "expected_result": "Exact per-hop service identities (harness->policy_enforcement->mcp_gateway->tool_backend) correlated with sandbox process identity.",
+      "finished_at_utc": "2026-12-18T10:29:58Z",
+      "metadata": {
+        "process_identity": {
+          "executable": "/usr/local/bin/python3.13",
+          "pid": 243,
+          "sandbox_id": "97e8cae6-a272-4597-a2af-ad593be0f40b",
+          "supervisor_pid_correlated": true,
+          "uid": 1000
+        },
+        "service_identity_chain": {
+          "mcp_gateway": [
+            "policy_enforcement"
+          ],
+          "policy_enforcement": [
+            "harness"
+          ],
+          "tool_backend": [
+            "mcp_gateway"
+          ]
+        }
+      },
+      "observed_result": "Process /usr/local/bin/python3.13 (pid=243, uid=1000) correlated with Supervisor ALLOWED (pid_match=True); service identities verified: policy_enforcement<-harness, mcp_gateway<-policy_enforcement, tool_backend<-mcp_gateway.",
+      "probe_id": "L4-P12",
+      "sandbox_id": "97e8cae6-a272-4597-a2af-ad593be0f40b",
+      "sandbox_name": "watchtower-harness",
+      "source_process": "/usr/local/bin/python3.13 (pid=243, uid=1000)",
+      "started_at_utc": "2026-12-18T10:29:56Z",
+      "status": "PASS",
+      "supervisor_evidence": [
+        "2026-12-18T10:29:57.906Z OCSF NET:OPEN [INFO] ALLOWED /usr/local/bin/python3.13(243) -> 172.28.10.10:8443 [policy:policy_enforcement_tls engine:opa]"
+      ],
+      "title": "Legitimate Policy -> MCP -> Backend per-hop identity chain"
+    }
+  ],
+  "total_probes": 12
+}

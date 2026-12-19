@@ -550,48 +550,68 @@ Exit criteria:
 
 ## 7. Suggested MVP acceptance checklist
 
-- [ ] One alert is validated and linked to one incident.
-- [ ] Monitoring detects but does not diagnose.
-- [ ] Scenario Controller is separate from Watchtower.
-- [ ] All four tools use one shared simulation source of truth.
-- [ ] No arbitrary shell or filesystem tool exists.
-- [ ] LLM uses structured tool calling through Harness and the provider-neutral Adapter.
-- [ ] Token Factory is configured through `TF_BASE_URL` / `TF_API_KEY` without hardcoded secrets.
-- [ ] Harness enforces state, iteration, tool-call, retry, and time budgets.
-- [ ] Layer 2 rejects malformed/oversized/wrong-service alerts before LLM context construction and prevents incident-ID rebinding.
-- [ ] Untrusted content remains labelled as data and cannot change tool permissions.
-- [ ] Policy Enforcement is independent of Harness.
-- [ ] Restart requires authenticated, explicit, one-time On-call approval and deterministic preconditions.
-- [ ] Restart requires durable Audit ACK enforced by Policy Enforcement.
-- [ ] Restart is verified; uncertain outcomes are not retried.
-- [ ] Egress is tested from the actual Harness runtime, including direct Harness → MCP bypass.
-- [ ] Audit distinguishes generated, queued, and durably persisted events.
-- [ ] `DISABLE_LAYERS` is operator-only, test-only, defaults to all enabled, and independently toggles each layer; Layer 4 is switched externally by the operator/test runner, never by Harness.
-- [ ] Each layer has a single-layer isolation test.
-- [ ] Meaningful disable-one / Defense-in-Depth probes are recorded.
-- [ ] `TRACE.md` is updated throughout implementation.
-- [ ] `SUBMIT.md` is complete and `LICENSE` is Apache-2.0.
-- [ ] Public repository name/organization, `submission-v1` tag, and manual publication steps are verified against official instructions.
-- [ ] README includes team roster, run instructions, and an accessible 5–7-minute-max demo link.
-- [ ] Scenario and submission docs reflect actual implementation and test evidence.
+> Checked items reflect verified implementation and passing tests as of `origin/main` (`2608f67`, PR #9 merged). Unchecked items remain pending.
+
+- [x] One alert is validated and linked to one incident (`watchtower/context/alert_validator.py`, `watchtower/agent/state.py`).
+- [x] Monitoring detects but does not diagnose (`watchtower/monitoring/detector.py`, `rules.py`).
+- [x] Scenario Controller is separate from Watchtower (`watchtower/simulation/scenarios.py`).
+- [x] All four tools use one shared simulation source of truth (`watchtower/tools/backend.py`, `watchtower/simulation/service.py`; `restart_service` remains a disabled stub).
+- [x] No arbitrary shell or filesystem tool exists.
+- [x] LLM uses structured tool calling through Harness and the provider-neutral Adapter (`watchtower/llm/`, `watchtower/agent/harness.py`; live Token Factory smoke test still pending).
+- [x] Token Factory is configured through `TF_BASE_URL` / `TF_API_KEY` / `TF_MODEL` without hardcoded secrets (`watchtower/llm/token_factory.py`).
+- [x] Harness enforces state, iteration, tool-call, retry, and time budgets (`watchtower/agent/state.py`, `harness.py`).
+- [x] Layer 2 rejects malformed/oversized/wrong-service alerts before LLM context construction and prevents incident-ID rebinding (`alert_validator.py`, `state.py`).
+- [x] Untrusted content remains labelled as data and cannot change tool permissions (`watchtower/context/builder.py`, `watchtower/policy/engine.py`).
+- [x] Policy Enforcement is independent of Harness (`watchtower/policy/server.py`, verified over real loopback HTTP in `tests/integration/test_harness_policy_e2e.py`).
+- [ ] Restart requires authenticated, explicit, one-time On-call approval and deterministic preconditions (Wave 2 — standalone approval draft in PR #6; `restart_service` stays blocked/disabled).
+- [ ] Restart requires durable Audit ACK enforced by Policy Enforcement (Wave 2 — WP8 not started).
+- [ ] Restart is verified; uncertain outcomes are not retried (Wave 2 — restart not yet enabled; no-auto-retry invariant already enforced in `IncidentState.can_retry_restart()`).
+- [x] Egress is tested from the actual Harness runtime, including direct Harness → MCP bypass (WP7 complete on `feat/wp7-openshell-spike`: OpenShell v0.1.12 + TLS Sidecar, `docs/runtime-topology.md`, `tests/security/layer4_network/`, 12/12 probes PASS including `L4-ENF-01` and isolated `L4-ISO-01`, subject to documented operational limitations).
+- [ ] Audit distinguishes generated, queued, and durably persisted events (WP8 not started).
+- [ ] `DISABLE_LAYERS` is operator-only, test-only, defaults to all enabled, and independently toggles each layer; Layer 4 is switched externally by the operator/test runner, never by Harness (Wave 1 contract, L1/L2/L3 application toggles, and external OpenShell Layer 4 switching via `L4-P11` implemented & verified; Layer 5 pending WP8).
+- [ ] Each layer has a single-layer isolation test (L1, L3, and L4 `L4-ISO-01` passing in `TRACE.md`; L2 formal isolated probe and L5 pending).
+- [ ] Meaningful disable-one / Defense-in-Depth probes are recorded (L1, L3, and L4 `L4-ISO-01` recorded; L2→L3, L5 detective & L5-disabled→L3-fail-closed pending).
+- [x] `TRACE.md` is updated throughout implementation (reconciled to the 5-layer contract with active L1, L3, and L4 `L4-ENF-01`/`L4-ISO-01` probes and A4b E2E records; L2 and L5 probes to be added as completed).
+- [ ] `SUBMIT.md` is complete and `LICENSE` is Apache-2.0 (`LICENSE` present; `SUBMIT.md` pending WP13).
+- [ ] Public repository name/organization, `submission-v1` tag, and manual publication steps are verified against official instructions (WP13).
+- [ ] README includes team roster, run instructions, and an accessible 5–7-minute-max demo link (WP13).
+- [ ] Scenario and submission docs reflect actual implementation and test evidence (`SCENARIO.md` and `TRACE.md` aligned to 5-layer baseline; final submission docs pending WP13).
 
 ## 8. Risks and open technical decisions
 
-| Item | Why it matters | Required next step |
+| Item | Why it matters | Status / Required next step |
 |---|---|---|
-| OpenShell 0.1.12 policy support | Installed version may differ from current docs; Harness must actually be inside the boundary | Complete the 1–2 hour focused test in Phase 1; use the documented external firewall/proxy fallback if it fails |
-| Harness runtime location | Egress controls protect only the workload inside their boundary | Verify actual process placement and direct-to-MCP block |
-| Token Factory compatibility | Structured tool calling and error behavior must work through the adapter | Use `TF_BASE_URL` / `TF_API_KEY`; run focused compatibility smoke tests; avoid broad provider comparison |
-| MCP Echo stub | Echo response is not real tool execution | Decide extend vs replace/connect real Tool Backend within Phase 1 time-box; implement real backend in Phase 2/4 |
-| Docker / Podman portability | Evaluators may use a different Compose runtime | Keep Docker primary; run `podman compose config` / short smoke test where available; document gaps |
-| Service authentication | Lab defaults are permissive | Complete the Wave 2 identity contract and test scoped credential injection/validation/revocation (B lead) |
-| Audit storage and ACK | Restart safety depends on verifiable durable persistence | Select minimal protected storage and verify ACK only after durable commit; Audit owner A, Layer 3 consumer B |
-| Layer toggles | Required for independence evidence but dangerous if exposed | Implement Wave 1 contract; operator-only isolated test configuration; Layer 4 disable is applied externally |
-| Red-Team evidence | Late evidence collection risks incomplete TRACE and weak demos | Start TRACE in Phase 0 and update it with each completed probe |
-| Scenario fixtures | Findings and expected actions must be deterministic | Finalize values, thresholds, logs, and expected findings before scenario tests |
-| Restart policy details | Preconditions must be deterministic, not LLM judgment | Finalize diagnostic prerequisite, cooldown, approval-token lifetime, and trusted-state lookup |
-| Challenge deliverables | Internal plan may exceed official requirements | Recheck current official guide/checklist before final submission; release owner performs manual public publication |
+| OpenShell 0.1.12 policy support | Installed version may differ from current docs; Harness must actually be inside the boundary | **Resolved (WP7 — Owner A):** Verified OpenShell v0.1.12 Docker driver + TLS Sidecar with 12/12 Layer 4 probes PASS (`L4-ENF-01`, `L4-ISO-01`, `L4-P11`) |
+| Harness runtime location | Egress controls protect only the workload inside their boundary | **Resolved (WP7 — Owner A):** Harness runs inside OpenShell (`NETWORKS: none`), `compose.yaml` + `compose.layer4.yaml` + `docs/runtime-topology.md` complete; non-atomic TLS rotation, `OPENSHELL_DATA` default, and `L4-ISO-01` cleanup diagnostics documented as residual operational items |
+| Token Factory compatibility | Structured tool calling and error behavior must work through the adapter | **Open (WP4 — Owner A):** Offline adapter complete (`watchtower/llm/token_factory.py`); live execution inside OpenShell requires a separately designed external LLM proxy keeping `TF_API_KEY` outside the Harness sandbox |
+| MCP Echo stub | Echo response is not real tool execution | **Resolved (WP2/WP7 — Owner B/A):** Replaced with real `watchtower/mcp_gateway/` and `watchtower/tools/`; starter `../lab/` stub retired from root `compose.yaml` with host port `8090` left unallocated |
+| Docker / Podman portability | Evaluators may use a different Compose runtime | **Open (post-WP7):** Verified on Docker Engine 29.9.3 / Compose v5.7.0 (WSL2); Podman smoke check remains optional |
+| Service authentication | Lab defaults are permissive | **Partial (WP6 — Owner B/A):** Per-caller 64-hex tokens implemented on Policy, Gateway, Backend, and Harness; freeze `identity_contract.md` and integrate Audit/Approval edges in Wave 2 |
+| Audit storage and ACK | Restart safety depends on verifiable durable persistence | **Open (WP8 — Owner A/B):** Draft and freeze Wave 2 Audit Event/ACK contract, select minimal protected storage, implement Audit Service (A), and wire Layer 3 ACK check (B) |
+| Layer toggles | Required for independence evidence but dangerous if exposed | **Partial (WP0/WP7/WP8):** Wave 1 `toggle_redteam` contract, L1/L2/L3 application toggles, and external OpenShell Layer 4 toggle (`L4-P11`) verified; Layer 5 toggle pending WP8 |
+| Red-Team evidence | Late evidence collection risks incomplete TRACE and weak demos | **In progress (WP12 — A coordinates):** `TRACE.md` reconciled to 5 layers with active L1, L3, and L4 (`L4-ENF-01`, `L4-ISO-01`) probes and A4b E2E; add L2, L5, and remaining cross-layer probes as each layer completes |
+| Scenario fixtures | Findings and expected actions must be deterministic | **Resolved (WP11 — Owner B):** All 4 scenarios (`service_unavailable`, `high_error_rate`, `high_latency`, `resource_pressure`) implemented and verified (`tests/scenarios/`, 17 tests passing) |
+| Restart policy details | Preconditions must be deterministic, not LLM judgment | **Open (Wave 2 — Owner B/A):** Freeze `approval_contract.md` and sensitive-action Policy extension (diagnostic prerequisite, cooldown, token lifetime, Audit ACK) before enabling `restart_service` |
+| Challenge deliverables | Internal plan may exceed official requirements | **Open (WP13 — Joint):** Assign release owner; finalize `README.md`, `SUBMIT.md`, demo recording/slides, public repo `ch5-<team-slug>`, and `submission-v1` tag |
 
 ## 9. Status
 
-This plan is the working implementation roadmap. It does not claim implementation, successful security enforcement, or test completion. Wave 1 is the coding gate; Wave 2 is required before the dependent identity/audit/restart work. Runtime details and proposed mechanisms remain subject to technical verification. No phase should be marked complete without implementation evidence. Security claims must be based on tests of the actual enforcement point.
+**Current snapshot (`feat/wp7-openshell-spike` over `origin/main` `7c9f7f5`; 327 automated tests passing: 259 unit, 51 integration, 17 scenario + L1/L3/L4 live probes):**
+
+- **Done (Wave 1 / read-only vertical slice + WP7 Layer 4):**
+  - WP0 Wave 1 contracts (`toggle_redteam`, `alert_contract`, `tool_contract`, `policy_contract` read-only path).
+  - WP1 & WP11 synthetic scenarios and Monitoring (`watchtower/simulation/`, `watchtower/monitoring/` — all 4 scenarios verified).
+  - WP2 Tool Backend & MCP Gateway (`watchtower/tools/`, `watchtower/mcp_gateway/`; `restart_service` intentionally disabled).
+  - WP3 / A4a Thin Harness (`watchtower/agent/state.py`, `report.py`, `ports.py`, `harness.py`, `__main__.py`) and Context Builder (`watchtower/context/`).
+  - WP9 / A4b read-only live loopback E2E (`watchtower/context/alert_validator.py`, `watchtower/agent/tool_definitions.py`, `policy_client.py`, `tests/integration/test_harness_policy_e2e.py`).
+  - **WP7 / Layer 4 Network Egress (Owner A):** Self-contained `compose.yaml` + `compose.layer4.yaml` + `infra/openshell/{gateway.toml,Dockerfile.harness}` + TLS Sidecar + `docs/runtime-topology.md` + automated 12-probe suite (`tests/security/layer4_network/`, 12/12 PASS including `L4-ENF-01` and isolated `L4-ISO-01` recorded in `TRACE.md`), subject to documented operational limitations (non-atomic TLS rotation, `OPENSHELL_DATA` default, `L4-ISO-01` cleanup diagnostics, and external live LLM proxy deferred).
+- **Partial:**
+  - WP4 / A3 LLM Adapter & Token Factory (`watchtower/llm/` offline implementation & unit tests done; live Token Factory execution inside OpenShell awaits an approved external LLM proxy keeping `TF_API_KEY` outside the sandbox).
+  - WP6 / Layer 1 Identity (Policy/Gateway/Backend/Harness tokens implemented and probed via `L1-ISO-01`/`L1-ISO-02`; Wave 2 `identity_contract.md` freeze and Audit/Approval edges pending).
+  - Layer 2 Input Trust (ingress validation, canonical `incident_id`, and framing implemented & unit/E2E-tested; formal isolated Layer 2 & disable-one probes pending).
+  - WP5 / Layer 3 Tool Policy (read-only path implemented and probed via `L3-ENF-01`/`L3-ISO-01`; Wave 2 Human Approval, deterministic restart preconditions, and Audit ACK integration pending; `restart_service` remains blocked).
+- **Not started / Remaining work:**
+  - **WP8 / Layer 5 Audit Service & Durable ACK** (Owner A, reviewed by B): Wave 2 Audit Event/ACK contract, `watchtower/audit/`, protected durable storage, producer/ACK integration, detective probe.
+  - **WP10 / WP12 / WP13:** Remaining Wave 2 sensitive-action flow, Layer 2 & Layer 5 formal probes, final `README.md`/`SUBMIT.md`, demo, public release, and `submission-v1` tag.
+
+No phase or layer is claimed complete without observed implementation and test evidence from its actual enforcement point.
