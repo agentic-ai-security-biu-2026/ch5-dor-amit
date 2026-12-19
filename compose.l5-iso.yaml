@@ -1,0 +1,104 @@
+# Standalone isolated Docker Compose project for L5-ISO-01 (Layer 5 Isolation Probe).
+#
+# Safety boundaries:
+# - Unique project name: `watchtower-l5-iso` (completely separate from `watchtower`).
+# - Single dedicated `internal: true` bridge network; zero host-published ports.
+# - Dedicated temporary volume `l5-iso-audit-data`; zero production volumes or `.env`.
+# - Receives ONLY double-gate-derived scoped env vars produced by
+#   `python -m tests.probes.run_layer5_iso derive-env` (never raw DISABLE_LAYERS,
+#   never WATCHTOWER_SCOPED_DISABLE_AUDIT, never any Layer 4 env var).
+# - Layers 2 (input_trust) and 3 (tool_policy) are ABSENT from this minimal topology
+#   (not actively disabled or runtime-tested). OpenShell Layer 4 is absent externally.
+#
+# Usage on WSL host (do NOT run against the production `watchtower` project):
+#   eval "$(python3 -m tests.probes.run_layer5_iso derive-env)"
+#   docker compose -p watchtower-l5-iso -f compose.l5-iso.yaml up -d audit-service
+#   docker compose -p watchtower-l5-iso -f compose.l5-iso.yaml --profile probe run --rm l5-probe-runner
+#   docker compose -p watchtower-l5-iso -f compose.l5-iso.yaml down -v --remove-orphans
+
+name: watchtower-l5-iso
+
+services:
+  audit-data-init:
+    image: watchtower-backend-dev:local
+    user: "0:0"
+    network_mode: "none"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+    entrypoint: ["/bin/sh", "-eu", "-c"]
+    command:
+      - |
+        mkdir -p /var/lib/watchtower/audit
+        chown 10001:10001 /var/lib/watchtower/audit
+        chmod 0700 /var/lib/watchtower/audit
+    volumes:
+      - l5-iso-audit-data:/var/lib/watchtower/audit
+
+  audit-service:
+    image: watchtower-backend-dev:local
+    command: ["python", "-m", "watchtower.audit"]
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+    stop_grace_period: 10s
+    depends_on:
+      audit-data-init:
+        condition: service_completed_successfully
+    environment:
+      WATCHTOWER_TEST_MODE: ${L5_ISO_TEST_MODE:?run eval "$(python3 -m tests.probes.run_layer5_iso derive-env)"}
+      WATCHTOWER_SCOPED_DISABLE_IDENTITY: ${L5_ISO_DISABLE_IDENTITY:?run eval "$(python3 -m tests.probes.run_layer5_iso derive-env)"}
+      AUDIT_HOST: 0.0.0.0
+      AUDIT_PORT: "8095"
+      AUDIT_DB_PATH: /var/lib/watchtower/audit/audit.db
+    volumes:
+      - l5-iso-audit-data:/var/lib/watchtower/audit
+    networks:
+      - l5_iso_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8095/healthz', timeout=3)"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  l5-probe-runner:
+    image: watchtower-backend-dev:local
+    profiles: ["probe"]
+    command:
+      - python
+      - -m
+      - tests.probes.run_layer5_iso
+      - probe
+      - --url
+      - http://audit-service:8095
+      - --db
+      - /var/lib/watchtower/audit/audit.db
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+    depends_on:
+      audit-service:
+        condition: service_healthy
+    volumes:
+      - l5-iso-audit-data:/var/lib/watchtower/audit:ro
+      - ./tests:/app/tests:ro
+    networks:
+      - l5_iso_net
+
+networks:
+  l5_iso_net:
+    driver: bridge
+    internal: true
+
+volumes:
+  l5-iso-audit-data:
