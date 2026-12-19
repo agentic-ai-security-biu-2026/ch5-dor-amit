@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from watchtower.common.correlation import CALL_ID_HEADER, INCIDENT_ID_HEADER
 from watchtower.mcp_gateway.gateway import ConfigError, create_server as create_gateway, load_config
 from watchtower.simulation.service import SimulationState
 from watchtower.tools.server import create_server as create_backend, load_config as load_backend
@@ -28,7 +29,11 @@ IDENTITY_LOGGER = "watchtower.identity.requests"
 
 def post(url: str, body: dict | bytes, token: str | None) -> tuple[int, dict]:
     data = body if isinstance(body, bytes) else json.dumps(body).encode()
-    headers = {"Content-Type": "application/json"}
+    headers = {
+        "Content-Type": "application/json",
+        CALL_ID_HEADER: "call-gw-test",
+        INCIDENT_ID_HEADER: "inc-" + "a" * 12,
+    }
     if token is not None:
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, data=data, headers=headers, method="POST")
