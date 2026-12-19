@@ -10,6 +10,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from watchtower.policy.limits import CircuitBreaker, TokenBucketLimiter
 from watchtower.policy.server import create_server, is_success_envelope, load_config, outcome_for
 
 HARNESS = secrets.token_hex(32)
@@ -66,6 +67,12 @@ class PolicyOutcomeTests(unittest.TestCase):
         cls.gateway = StubGateway()
         cfg = load_config({"WATCHTOWER_TOKEN_HARNESS": HARNESS, "WATCHTOWER_TOKEN_POLICY_ENFORCEMENT": POLICY,
                            "GATEWAY_URL": f"http://127.0.0.1:{cls.gateway.server.server_address[1]}"})
+        # This class sends many deliberate 5xx responses through one shared server and asserts each outcome.
+        # Layer 7 limits would otherwise start refusing calls partway through; they are tested on their own in
+        # test_policy_limits_server.py, so here they are set so they cannot trip.
+        cfg = {**cfg,
+               "limiter": TokenBucketLimiter(burst=10**6, refill_per_second=1.0),
+               "breaker_guard": CircuitBreaker(threshold=10**6, cooldown_seconds=30.0)}
         cls.policy = create_server(cfg, "127.0.0.1", 0)
         threading.Thread(target=cls.policy.serve_forever, daemon=True).start()
         cls.url = f"http://127.0.0.1:{cls.policy.server_address[1]}/tools/call"

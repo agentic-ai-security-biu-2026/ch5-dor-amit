@@ -23,6 +23,10 @@ Environment:
   APPROVAL_CA_FILE    optional CA bundle for approval_interface
   POLICY_AUDIT_URL    Audit Service base URL (https://; same test-mode rule)
   POLICY_AUDIT_CA_FILE optional CA bundle for the Audit Service
+  POLICY_RATE_LIMIT_BURST           Layer 7 per-identity bucket size (default 20)
+  POLICY_RATE_LIMIT_PER_SECOND      Layer 7 refill rate, tokens per second (default 1)
+  POLICY_BREAKER_THRESHOLD          Layer 7 consecutive gateway failures before open (default 5)
+  POLICY_BREAKER_COOLDOWN_SECONDS   Layer 7 open time before one trial call (default 30)
 
 Restart (Phase 4): restart_service is denied with tool_not_enabled unless
 restart.RESTART_PATH_ENABLED is True, which is a code constant and is False. When it is True, the
@@ -55,6 +59,18 @@ from .receipt_client import ReceiptClient
 from . import restart as restart_path
 from .approval_client import ApprovalClient
 from .engine import ID_RE, decide
+from .limits import (
+    CIRCUIT_OPEN,
+    DEFAULT_BREAKER_COOLDOWN_SECONDS,
+    DEFAULT_BREAKER_THRESHOLD,
+    DEFAULT_BURST,
+    DEFAULT_REFILL_PER_SECOND,
+    LAYER7_ERROR_CODES,
+    RATE_LIMITED,
+    CircuitBreaker,
+    TokenBucketLimiter,
+    is_downstream_failure,
+)
 from .state import PolicyState
 
 MAX_BODY_BYTES = 64 * 1024
@@ -74,6 +90,10 @@ def is_success_envelope(envelope: object) -> bool:
 
 def outcome_for(status: int, envelope: object) -> str:
     """Whether the tool ran (policy_contract.md, 'Outcome'). EXECUTED needs a valid success body."""
+    if status in (429, 503) and isinstance(envelope, dict):
+        error = envelope.get("error")
+        if isinstance(error, dict) and error.get("code") in LAYER7_ERROR_CODES:
+            return "DENIED"  # Layer 7 refused before forwarding: the tool did not run
     if status == 200:
         return "EXECUTED" if is_success_envelope(envelope) else "UNKNOWN"
     if status == 403:
@@ -111,6 +131,21 @@ def _remote_client_allowed_plain(url: str, env: dict) -> bool:
             and urlsplit(url).hostname in ("127.0.0.1", "localhost"))
 
 
+def _env_number(env: dict, name: str, default: str, kind: type, *, minimum: float = 0.0,
+                exclusive_minimum: bool = False) -> float:
+    """Parse a positive setting at startup; a bad value is a ConfigError, never a silent default."""
+    raw = (env.get(name) or "").strip() or default
+    try:
+        value = kind(raw)
+    except ValueError as err:
+        raise ConfigError(f"{name} must be a {kind.__name__}") from err
+    if value != value or value in (float("inf"), float("-inf")):
+        raise ConfigError(f"{name} must be finite")
+    if value < minimum or (exclusive_minimum and value == minimum):
+        raise ConfigError(f"{name} is out of range")
+    return value
+
+
 def load_config(env: dict | None = None) -> dict:
     env = os.environ if env is None else env
     try:
@@ -137,6 +172,20 @@ def load_config(env: dict | None = None) -> dict:
                     if approval_url else None)
     except ValueError as err:
         raise ConfigError(str(err)) from err
+    # Layer 7 availability limits (limits.py). Settings are validated here; there is no disable switch.
+    rate_limit = {
+        "burst": int(_env_number(env, "POLICY_RATE_LIMIT_BURST", str(DEFAULT_BURST), int,
+                                 minimum=1, exclusive_minimum=True)),
+        "refill_per_second": _env_number(env, "POLICY_RATE_LIMIT_PER_SECOND", str(DEFAULT_REFILL_PER_SECOND),
+                                         float, minimum=0.0, exclusive_minimum=True),
+    }
+    breaker = {
+        "threshold": int(_env_number(env, "POLICY_BREAKER_THRESHOLD", str(DEFAULT_BREAKER_THRESHOLD), int,
+                                     minimum=1, exclusive_minimum=True)),
+        "cooldown_seconds": _env_number(env, "POLICY_BREAKER_COOLDOWN_SECONDS",
+                                        str(DEFAULT_BREAKER_COOLDOWN_SECONDS), float,
+                                        minimum=0.0, exclusive_minimum=True),
+    }
     return {
         "inbound": inbound,
         "outbound_token": outbound_token,
@@ -148,6 +197,8 @@ def load_config(env: dict | None = None) -> dict:
         "audit": audit,
         "receipts": receipts,
         "approval": approval,
+        "rate_limit": rate_limit,
+        "breaker": breaker,
     }
 
 
@@ -207,17 +258,22 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
         receipts=config.get("receipts") or restart_path.UnavailableReceiptLookup(),
         forward=lambda tool, args: forward_to_gateway(config, tool, args),
     )
+    # Layer 7 state is per Policy process (in memory). Tests may inject limiter/breaker with a fake clock.
+    limiter = config.get("limiter") or TokenBucketLimiter(**config.get("rate_limit", {}))
+    breaker = config.get("breaker_guard") or CircuitBreaker(**config.get("breaker", {}))
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args: object) -> None:
             return
 
         def _reply(self, status: int, body: dict, call_id=None, decision=None, reason=None,
-                   execution_id: str | None = None) -> None:
+                   execution_id: str | None = None, headers: dict | None = None) -> None:
             raw = json.dumps(_stamp(body, status, call_id, decision, reason, execution_id)).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(raw)
 
@@ -246,6 +302,12 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
             log_identity_check(SERVICE, self.path, identity)
             if identity is None:
                 return self._reply(401, _error(None, "unauthorized", "unauthorized", False))
+            # Layer 7 rate limit: every authenticated request spends a token, including denied ones.
+            allowed, retry_after = limiter.take(identity)
+            if not allowed:
+                return self._reply(429, _error(None, RATE_LIMITED, "rate limit exceeded; retry later", True),
+                                   None, "deny", RATE_LIMITED, None,
+                                   headers={"Retry-After": str(retry_after)})
             try:
                 payload = json.loads(raw.decode("utf-8") or "{}")
             except (UnicodeDecodeError, json.JSONDecodeError):
@@ -277,18 +339,31 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
                                                    "gateway 200 response is not a valid result; outcome unknown", False)
                 return self._reply(status, envelope, call_id, decision, reason, execution_id)
 
+            # Layer 7 circuit breaker on the gateway forward path only (the restart branch returned above).
+            # Denied tools never reach here, so a Layer 3 denial cannot trip the breaker.
+            allowed, retry_after = breaker.allow()
+            if not allowed:
+                return self._reply(503, _error(payload["tool"], CIRCUIT_OPEN,
+                                               "gateway circuit is open; call not forwarded", True),
+                                   call_id, "deny", CIRCUIT_OPEN, execution_id,
+                                   headers={"Retry-After": str(retry_after)})
+            bad = True  # stays True unless a result is known: an exception or missing result is a failure
             try:
-                status, envelope = forward_to_gateway(config, payload["tool"], payload["args"])
-            except Exception:  # noqa: BLE001 - any failure after allow is an unknown outcome
-                logging.exception("policy: unexpected failure while forwarding")
-                status, envelope = 500, _error(payload["tool"], "internal_error",
-                                               "policy failed while forwarding; outcome unknown", False)
-            if not isinstance(envelope, dict):
-                status, envelope = 502, _error(payload["tool"], "internal_error", "gateway envelope invalid", False)
-            elif status == 200 and not is_success_envelope(envelope):
-                # A 200 that is not a valid success (ok not true, or no result object) is not EXECUTED.
-                status, envelope = 502, _error(payload["tool"], "internal_error",
-                                               "gateway 200 response is not a valid result; outcome unknown", False)
+                try:
+                    status, envelope = forward_to_gateway(config, payload["tool"], payload["args"])
+                except Exception:  # noqa: BLE001 - any failure after allow is an unknown outcome
+                    logging.exception("policy: unexpected failure while forwarding")
+                    status, envelope = 500, _error(payload["tool"], "internal_error",
+                                                   "policy failed while forwarding; outcome unknown", False)
+                if not isinstance(envelope, dict):
+                    status, envelope = 502, _error(payload["tool"], "internal_error", "gateway envelope invalid", False)
+                elif status == 200 and not is_success_envelope(envelope):
+                    # A 200 that is not a valid success (ok not true, or no result object) is not EXECUTED.
+                    status, envelope = 502, _error(payload["tool"], "internal_error",
+                                                   "gateway 200 response is not a valid result; outcome unknown", False)
+                bad = is_downstream_failure(status)
+            finally:
+                breaker.record(bad)
             if payload["tool"] == "run_diagnostic":
                 # Layer 3's own evidence record. Only a valid outage result is stored (restart.py), and it is
                 # stored with the Backend-generated time, which freshness is checked against later.
