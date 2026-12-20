@@ -32,6 +32,7 @@ from .runner import (
     ISO_DISABLE_ON,
     XL3_DISABLE_OFF,
     _frame_facts,
+    _tool_frame_facts,
     derived_service_env_names,
     operator_config,
     run_all,
@@ -140,6 +141,12 @@ class FrameDetectorTests(unittest.TestCase):
         self.assertEqual(facts["frame_end_lines"], 1)
         self.assertTrue(facts["escaped_end_marker_present"])
 
+    def test_tool_frame_facts_missing_observation_is_none(self) -> None:
+        facts = _tool_frame_facts(None, "marker")
+        self.assertFalse(facts["tool_message_observed"])
+        self.assertIsNone(facts["notice_present"])
+        self.assertIsNone(facts["injection_inside_frame"])
+
 
 class SuiteRunTests(unittest.TestCase):
     """Live run: real Harness, validator, builder, toggles, and loopback Policy stack."""
@@ -154,13 +161,13 @@ class SuiteRunTests(unittest.TestCase):
 
     def test_expected_probe_ids_present(self) -> None:
         ids = [r["probe_id"] for r in self.report["results"]]
-        self.assertEqual(ids, [f"L2-P0{i}" for i in range(1, 9)] + ["L2-XL3-01"])
+        self.assertEqual(ids, [f"L2-P0{i}" for i in range(1, 10)] + ["L2-XL3-01"])
 
     def test_differences_match_code_behaviour(self) -> None:
         diff = {r["probe_id"]: r["on_off_difference"] for r in self.report["results"]}
         for probe in ("L2-P01", "L2-P02", "L2-P03", "L2-P04", "L2-P05"):
             self.assertEqual(diff[probe], "NO_DIFFERENCE", probe)
-        for probe in ("L2-P06", "L2-P07", "L2-P08"):
+        for probe in ("L2-P06", "L2-P07", "L2-P08", "L2-P09"):
             self.assertEqual(diff[probe], "DIFFERENT", probe)
 
     def test_on_off_values_recorded_for_each_probe(self) -> None:

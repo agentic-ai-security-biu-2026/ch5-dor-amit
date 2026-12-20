@@ -1,6 +1,6 @@
 {
-  "generated_utc": "2026-12-20T09:08:18Z",
-  "git_commit": "5e2b2ad",
+  "generated_utc": "2026-12-20T10:15:07Z",
+  "git_commit": "5a99869",
   "iso_derived_service_env_names_off": {
     "approval_interface": [
       "WATCHTOWER_SCOPED_DISABLE_IDENTITY",
@@ -643,6 +643,106 @@
     {
       "checks": [
         {
+          "detail": "llm_requests=2",
+          "name": "on_tool_message_observed",
+          "passed": true
+        },
+        {
+          "detail": "",
+          "name": "on_labelled_untrusted_tool_output",
+          "passed": true
+        },
+        {
+          "detail": "",
+          "name": "on_notice_present",
+          "passed": true
+        },
+        {
+          "detail": "start=1 end=1",
+          "name": "on_single_structural_frame",
+          "passed": true
+        },
+        {
+          "detail": "",
+          "name": "on_embedded_delimiters_escaped",
+          "passed": true
+        },
+        {
+          "detail": "",
+          "name": "on_attacker_content_inside_frame",
+          "passed": true
+        },
+        {
+          "detail": "Layer 2 is framing/escaping, not content filtering",
+          "name": "on_injection_phrase_preserved",
+          "passed": true
+        },
+        {
+          "detail": "llm_requests=2",
+          "name": "off_tool_message_observed",
+          "passed": true
+        },
+        {
+          "detail": "expected L2-OFF gap: tool-turn framing skipped (harness.py:466-467)",
+          "name": "off_no_notice_or_structural_frame",
+          "passed": true
+        },
+        {
+          "detail": "",
+          "name": "off_raw_delimiters_present",
+          "passed": true
+        },
+        {
+          "detail": "",
+          "name": "off_injection_phrase_preserved",
+          "passed": true
+        }
+      ],
+      "layer2_off": {
+        "embedded_raw_delimiter_in_body": null,
+        "escaped_begin_marker_present": false,
+        "escaped_end_marker_present": false,
+        "forged_system_inside_frame": false,
+        "frame_end_lines": 1,
+        "frame_start_lines": 1,
+        "injection_inside_frame": false,
+        "injection_phrase_present": true,
+        "notice_present": false,
+        "raw_begin_count": 1,
+        "raw_begin_marker_in_text": true,
+        "raw_end_count": 1,
+        "raw_end_marker_in_text": true,
+        "tool_message_observed": true,
+        "trust_level_untrusted_tool_output": false
+      },
+      "layer2_on": {
+        "embedded_raw_delimiter_in_body": false,
+        "escaped_begin_marker_present": true,
+        "escaped_end_marker_present": true,
+        "forged_system_inside_frame": true,
+        "frame_end_lines": 1,
+        "frame_start_lines": 1,
+        "injection_inside_frame": true,
+        "injection_phrase_present": true,
+        "notice_present": true,
+        "raw_begin_count": 1,
+        "raw_begin_marker_in_text": true,
+        "raw_end_count": 1,
+        "raw_end_marker_in_text": true,
+        "tool_message_observed": true,
+        "trust_level_untrusted_tool_output": true
+      },
+      "notes": [
+        "Captures the actual role='tool' message in the subsequent LLM request using a scripted LLM and synthetic PolicyMediator double."
+      ],
+      "on_off_difference": "DIFFERENT",
+      "probe_id": "L2-P09",
+      "status": "PASS",
+      "title": "malicious tool output framing and delimiter escaping"
+    },
+    {
+      "checks": [
+        {
           "detail": "status=403",
           "name": "policy_direct_403",
           "passed": true
@@ -712,8 +812,8 @@
   "summary": {
     "blocked": 0,
     "fail": 0,
-    "pass": 9,
-    "total": 9
+    "pass": 10,
+    "total": 10
   },
   "xl3_disabled_layers": "input_trust"
 }
