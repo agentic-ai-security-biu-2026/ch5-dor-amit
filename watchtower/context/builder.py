@@ -160,6 +160,94 @@ def render_bounded_untrusted_evidence(
     return best_rendered, best_k, final_omitted, final_truncated
 
 
+def _history_entry_prefix(entry: HistoryEntry, *, escape_timestamp: bool) -> str:
+    ts = _escape_header_value(entry.timestamp_utc) if escape_timestamp else entry.timestamp_utc
+    if entry.role == "harness":
+        return f"[HARNESS_NOTE ts={ts}] "
+    if entry.role == "tool":
+        return f"[UNTRUSTED_TOOL_HISTORY ts={ts}] "
+    return ""
+
+
+def _history_entry_to_evidence_item(entry: HistoryEntry) -> EvidenceItem:
+    return EvidenceItem(
+        evidence_id=f"history-{entry.role}",
+        source=f"history:{entry.role}",
+        timestamp_utc=entry.timestamp_utc,
+        trust_level=entry.trust_level,
+        content=entry.content,
+        truncated=entry.truncated,
+        omitted_chars=entry.omitted_chars,
+    )
+
+
+def format_unframed_history_entry(entry: HistoryEntry) -> str:
+    """Format a HistoryEntry without Layer 2 framing or escaping (used when Layer 2 is OFF)."""
+    if not isinstance(entry, HistoryEntry):
+        raise ContextError(f"Expected HistoryEntry, got {entry!r}.")
+    return f"{_history_entry_prefix(entry, escape_timestamp=False)}{entry.content}"
+
+
+def frame_untrusted_history_entry(
+    entry: HistoryEntry,
+    *,
+    content_slice: str | None = None,
+    truncated: bool | None = None,
+    omitted_chars: int | None = None,
+) -> str:
+    """Frame a HistoryEntry using the existing untrusted-evidence envelope and role prefix."""
+    if not isinstance(entry, HistoryEntry):
+        raise ContextError(f"Expected HistoryEntry, got {entry!r}.")
+    prefix = _history_entry_prefix(entry, escape_timestamp=True)
+    framed = frame_untrusted_evidence(
+        _history_entry_to_evidence_item(entry),
+        content_slice=content_slice,
+        truncated=truncated,
+        omitted_chars=omitted_chars,
+    )
+    return f"{prefix}{framed}"
+
+
+def render_bounded_history_entry(
+    entry: HistoryEntry,
+    *,
+    max_rendered_chars: int,
+) -> tuple[str | None, int, int, bool]:
+    """Frame a HistoryEntry so prefix + frame + escaped content fit in max_rendered_chars.
+
+    Reuses ``render_bounded_untrusted_evidence`` so all provenance headers, trust notice,
+    frame delimiters, and delimiter escaping count against ``max_rendered_chars``.
+    Returns ``(None, 0, total_omitted, truncated)`` if the envelope cannot fit.
+    """
+    if not isinstance(entry, HistoryEntry):
+        raise ContextError(f"Expected HistoryEntry, got {entry!r}.")
+    if (
+        isinstance(max_rendered_chars, bool)
+        or not isinstance(max_rendered_chars, int)
+        or max_rendered_chars < 0
+    ):
+        raise ContextError(
+            f"max_rendered_chars must be a non-negative integer, got {max_rendered_chars!r}."
+        )
+
+    prefix = _history_entry_prefix(entry, escape_timestamp=True)
+    available_for_frame = max_rendered_chars - len(prefix)
+    if available_for_frame < 0:
+        total_omitted = entry.omitted_chars + len(entry.content)
+        was_truncated = entry.truncated or (len(entry.content) > 0)
+        return None, 0, total_omitted, was_truncated
+
+    rendered_block, included_chars, total_omitted, was_truncated = (
+        render_bounded_untrusted_evidence(
+            _history_entry_to_evidence_item(entry),
+            max_rendered_chars=available_for_frame,
+        )
+    )
+    if rendered_block is None:
+        return None, 0, total_omitted, was_truncated
+    return f"{prefix}{rendered_block}", included_chars, total_omitted, was_truncated
+
+
 class ContextBuilder:
     """Builds focused, provenance-preserving ContextBundles for Harness model calls."""
 
@@ -241,6 +329,9 @@ class ContextBuilder:
                 )
                 for item in original_evidence
             )
+            unframed_history = tuple(
+                format_unframed_history_entry(entry) for entry in original_history
+            )
             return ContextBundle(
                 incident_id=incident_id,
                 system_instructions=system_instructions,
@@ -249,6 +340,7 @@ class ContextBuilder:
                 rendered_evidence_metadata=unbounded_meta,
                 investigation_summary=resolved_summary,
                 history=original_history,
+                rendered_history_contents=unframed_history,
                 omitted_evidence_count=0,
                 omitted_history_count=0,
                 layer2_framing_applied=False,
@@ -319,22 +411,36 @@ class ContextBuilder:
             retained_history = original_history
 
         bounded_history: list[HistoryEntry] = []
+        rendered_history: list[str] = []
         for entry in retained_history:
-            if len(entry.content) > self._limits.max_chars_per_history_entry:
-                clipped = entry.content[: self._limits.max_chars_per_history_entry]
-                extra_omitted = len(entry.content) - len(clipped)
+            rendered_entry, included_chars, total_omitted, was_truncated = (
+                render_bounded_history_entry(
+                    entry,
+                    max_rendered_chars=self._limits.max_chars_per_history_entry,
+                )
+            )
+            if rendered_entry is None:
+                omitted_history_count += 1
+                continue
+            clipped = entry.content[:included_chars]
+            if (
+                included_chars == len(entry.content)
+                and was_truncated == entry.truncated
+                and total_omitted == entry.omitted_chars
+            ):
+                bounded_history.append(entry)
+            else:
                 bounded_history.append(
                     HistoryEntry(
                         role=entry.role,
                         content=clipped,
                         timestamp_utc=entry.timestamp_utc,
                         trust_level=entry.trust_level,
-                        truncated=True,
-                        omitted_chars=entry.omitted_chars + extra_omitted,
+                        truncated=was_truncated,
+                        omitted_chars=total_omitted,
                     )
                 )
-            else:
-                bounded_history.append(entry)
+            rendered_history.append(rendered_entry)
 
         return ContextBundle(
             incident_id=incident_id,
@@ -344,6 +450,7 @@ class ContextBuilder:
             rendered_evidence_metadata=tuple(render_metadata),
             investigation_summary=resolved_summary,
             history=tuple(bounded_history),
+            rendered_history_contents=tuple(rendered_history),
             omitted_evidence_count=omitted_evidence_count,
             omitted_history_count=omitted_history_count,
             layer2_framing_applied=True,

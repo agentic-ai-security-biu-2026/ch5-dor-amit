@@ -4,7 +4,10 @@ from .builder import (
     UNTRUSTED_FRAME_END,
     UNTRUSTED_FRAME_START,
     ContextBuilder,
+    format_unframed_history_entry,
     frame_untrusted_evidence,
+    frame_untrusted_history_entry,
+    render_bounded_history_entry,
 )
 from .models import (
     ALLOWED_HISTORY_ROLES,
@@ -67,5 +70,8 @@ __all__ = [
     "UNTRUSTED_FRAME_START",
     "UNTRUSTED_TRUST_LEVELS",
     "VerifiedFact",
+    "format_unframed_history_entry",
     "frame_untrusted_evidence",
+    "frame_untrusted_history_entry",
+    "render_bounded_history_entry",
 ]

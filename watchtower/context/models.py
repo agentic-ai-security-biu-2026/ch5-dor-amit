@@ -262,6 +262,7 @@ class ContextBundle:
     rendered_evidence_metadata: tuple[EvidenceRenderMetadata, ...]
     investigation_summary: InvestigationSummary
     history: tuple[HistoryEntry, ...]
+    rendered_history_contents: tuple[str, ...] = ()
     omitted_evidence_count: int = 0
     omitted_history_count: int = 0
     layer2_framing_applied: bool = True
@@ -321,6 +322,18 @@ class ContextBundle:
                 raise ContextError(
                     f"ContextBundle.history must contain HistoryEntry, got {entry!r}."
                 )
+        if not isinstance(self.rendered_history_contents, tuple):
+            raise ContextError("ContextBundle.rendered_history_contents must be a tuple.")
+        for item in self.rendered_history_contents:
+            if not isinstance(item, str):
+                raise ContextError(
+                    "ContextBundle.rendered_history_contents must contain str, "
+                    f"got {item!r}."
+                )
+        if len(self.rendered_history_contents) != len(self.history):
+            raise ContextError(
+                "ContextBundle.rendered_history_contents length must match history length."
+            )
         _require_non_negative_int(
             self.omitted_evidence_count, field_name="ContextBundle.omitted_evidence_count"
         )
