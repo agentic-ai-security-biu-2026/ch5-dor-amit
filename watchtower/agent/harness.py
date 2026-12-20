@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable, Mapping, Sequence
 
-from watchtower.context.builder import ContextBuilder, frame_untrusted_evidence
+from watchtower.context.builder import ContextBuilder, render_bounded_untrusted_evidence
 from watchtower.context.models import (
     ContextBundle,
     EvidenceItem,
@@ -466,16 +466,11 @@ class WatchtowerHarness:
         if not input_trust_enabled:
             return ev_item.content
         max_chars = self._context_builder.limits.max_chars_per_history_entry
-        content_slice = ev_item.content[:max_chars]
-        newly_omitted = len(ev_item.content) - len(content_slice)
-        total_omitted = ev_item.omitted_chars + newly_omitted
-        was_truncated = ev_item.truncated or (newly_omitted > 0)
-        return frame_untrusted_evidence(
+        rendered, _, _, _ = render_bounded_untrusted_evidence(
             ev_item,
-            content_slice=content_slice,
-            truncated=was_truncated,
-            omitted_chars=total_omitted,
+            max_rendered_chars=max_chars,
         )
+        return "" if rendered is None else rendered
 
     def _mediate_allowed_call(
         self,
