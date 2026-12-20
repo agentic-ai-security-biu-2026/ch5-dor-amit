@@ -608,9 +608,7 @@ class WatchtowerHarness:
 
         # 1. Pre-state alert validation (invalid alert NEVER creates IncidentState)
         try:
-            validated_alert = self._alert_validator.validate_alert(
-                raw_alert, enforce_input_trust=input_trust_enabled
-            )
+            validated_alert = self._alert_validator.validate_alert(raw_alert)
         except AlertValidationError:
             self._emit_audit_report(
                 event_type="input_trust_rejected",

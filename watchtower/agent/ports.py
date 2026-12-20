@@ -147,8 +147,6 @@ class AlertIngressValidator(Protocol):
     def validate_alert(
         self,
         raw_alert: Mapping[str, object],
-        *,
-        enforce_input_trust: bool,
     ) -> ValidatedAlert:
         ...
 

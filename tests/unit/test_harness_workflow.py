@@ -60,15 +60,13 @@ class FakeClock:
 class StubAlertValidator:
     def __init__(self, *, reject: bool = False) -> None:
         self.reject = reject
-        self.calls: list[tuple[Mapping[str, object], bool]] = []
+        self.calls: list[Mapping[str, object]] = []
 
     def validate_alert(
         self,
         raw_alert: Mapping[str, object],
-        *,
-        enforce_input_trust: bool,
     ) -> ValidatedAlert:
-        self.calls.append((raw_alert, enforce_input_trust))
+        self.calls.append(raw_alert)
         if self.reject:
             raise AlertValidationError("Invalid synthetic alert.")
         return ValidatedAlert(
