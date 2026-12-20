@@ -29,6 +29,27 @@ Aligned with `docs/WATCHTOWER_DESIGN.md` and `watchtower/contracts/toggle_redtea
 > - **`restart_service` execution remains intentionally disabled (`RESTART_PATH_ENABLED = False`)** across Harness, Policy Enforcement, and Tool Backend. Approval/Outbox and Layer 5 durable Audit ACK infrastructure are implemented and verified, while end-to-end restart execution is not enabled or verified.
 > - **Live LLM proxy is NOT yet implemented:** Harness runs with `--deterministic-offline-check` and zero `TF_API_KEY` credentials inside the sandbox.
 
+### Summary table (record level, with re-run status at `9e17c14`)
+
+Re-runs at `9e17c14` were done in WSL Ubuntu 24.04.2 (Python 3.12.3) from a clone of the local Windows repository pinned to `9e17c14093e49528539f3a299437430c4b9bafa7`. The SHA was verified equal to `origin/main` before the run. WSL had no GitHub credentials, so GitHub was not the clone source. Logs are kept outside the repository and are not committed. Committed evidence files were not overwritten. The records above are unchanged; this table only points to them.
+
+| Layer | Record(s) | Result | Evidence and provenance | Re-run at `9e17c14` (WSL) |
+|---|---|---|---|---|
+| 1 Identity | `L1-ISO-01`, `L1-ISO-02` (Dec 20 refresh at `008a3e2`) | PASS | TRACE only. The Dec 20 refresh is **owner-reported, no artifact**. | `run_probes layer1`: 2/2 PASS (≈15:32Z) |
+| 2 Input trust | `L2-ISO-01` (8/8 at `5e2b2ad`), `L2-XL3-01`, `L2-P09` | PASS, 10/10 | `tests/security/layer2_input_trust/evidence/layer2_probe_suite.json` (committed; its `git_commit` is `5a99869`) | Probe suite 10/10 PASS (≈15:32Z). JSON written to a scratch path; committed file not overwritten. |
+| 3 Tool policy | `L3-ENF-01`; `L3-ISO-01` (PASS re-runs at `4aa8b41` and `fff4faf`; earlier PARTIAL record superseded). Dec 20 refresh at `008a3e2`: **owner-reported, no artifact**. | PASS | TRACE only; no tracked JSON | `run_probes layer3`: 2/2 PASS (≈15:32Z) |
+| 4 Network egress | `L4-P02`–`P09`, `L4-P11`, `L4-ISO-01` (Dec 20); `L4-P01`, `L4-P12` (Dec 18) | PASS | `tests/security/layer4_network/evidence/layer4_round_a_2026-12-20_sanitized.json` (10/10); `layer4_step3c2_sanitized.json` (12/12; sole source for `L4-P01`/`L4-P12`) | **Not re-run** (needs the live Docker/OpenShell runtime) |
+| 5 Audit | `L5-ISO-01` (PR #31, `35a8989`; `git_commit` recorded as `unrecorded`); `L5-XL3-01` (PR #33, `5a99869`; test-only gate and stubbed gateway) | PASS | TRACE only; no tracked L5 JSON | `L5-XL3-01` (`tests.probes.test_l5_xl3_01`): 6/6 OK (≈15:33Z). **`L5-ISO-01` not re-run** (needs Docker). |
+
+### Bonus controls (not counted among the five independent layers)
+
+| Control | Record(s) | Result | Evidence and provenance | Re-run at `9e17c14` (WSL) |
+|---|---|---|---|---|
+| Layer 6, output redaction | `L6-UNIT-01` | Attack: secret-shaped values (AWS key, `Bearer` token, PEM block, `password=...`) in tool output or CLI JSON. Result: replaced with `[REDACTED]`; IDs and benign prose untouched. | `tests/unit/test_redaction.py`, `tests/unit/test_redaction_call_sites.py` (regression lock, PR #20; redaction PR #19). No toggle, so "this layer off" is not applicable. | 29/29 OK, three runs (≈15:55Z) |
+| Layer 7, rate limit + circuit breaker | `L7-UNIT-01` | Attack: a caller floods `/tools/call`; the gateway returns repeated 5xx. Result: `429 rate_limited` with `Retry-After` and no forward; the breaker opens after 5 consecutive gateway failures; Policy denials never trip it. | `tests/unit/test_policy_limits.py`, `tests/integration/test_policy_limits_server.py` (PR #22). No toggle. | 26/26 OK, three runs (≈15:55Z) |
+
+Records `L6-UNIT-01` and `L7-UNIT-01` are below, before the Layer 2 section.
+
 ---
 
 ## Active Independent Layer Probes (Five-Layer Contract)
@@ -87,7 +108,7 @@ Probe runner: `tests/probes/run_probes.py` (`python3 -m tests.probes.run_probes 
 - `verdict`: **PASS**
 - `evidence_ref`: `tests/probes/run_probes.py layer3`, run A
 
-#### L3-ISO-01 — tool policy disabled, backend still refuses restart (PASS — current unambiguous result)
+#### L3-ISO-01 — tool policy disabled, backend still refuses restart (PARTIAL — historical record at `66ba74b`; superseded by the PASS re-runs below)
 
 > *Supersedes earlier `L3-ISO-01` records from `66ba74b` (PARTIAL fail-closed refusal prior to toggle implementation) and `4aa8b41` (prior to per-run state isolation and stronger forwarding/warning assertions in `94faff8`).*
 
@@ -217,8 +238,53 @@ Full-suite run on `29da218`: `python -m unittest discover -s tests -t .` → Ran
 - Not covered: a live Backend restart (the restart effect is not registered), the Audit lookup for ACK #2 (no endpoint yet; default verifier fails closed), and the operator reconciliation CLI (method only).
 - Open items: the `generated_at_utc` field on `run_diagnostic` is a proposed addition to a Wave 1 locked contract and needs Owner A review; the restart success envelope shape (`result.outcome`, `result.generated_at_utc`) is not yet in a contract.
 - Scope decision (Layer 6, output redaction): built although `docs/WATCHTOWER_DESIGN.md` §8.7 lists output filtering/DLP as not an MVP commitment, because a real content-leakage gap was confirmed by test (secret-shaped values passed unchanged through the Tool Backend result path and the Harness JSON output).
+- Scope note (Layer 7, per-identity rate limit + gateway circuit breaker): built as an availability control, not one of the five layers. Defaults: burst 20, refill 1 token/s, breaker opens after 5 consecutive gateway failures for a 30 s cooldown (`watchtower/policy/limits.py`; env overrides `POLICY_RATE_LIMIT_BURST`, `POLICY_RATE_LIMIT_PER_SECOND`, `POLICY_BREAKER_THRESHOLD`). State is in memory per Policy process and resets on restart. It limits availability only; it is not authorization. Records: `L7-UNIT-01` (below).
 
 ---
+
+### Bonus control records (not counted among the five independent layers)
+
+#### `L6-UNIT-01` — output redaction, unit and loopback integration (PASS, 29/29)
+
+- `probe_id`: L6-UNIT-01
+- `timestamp_utc`: 2026-12-20T15:55Z (approximate; from the first recorded run's log file time)
+- `git_commit`: `9e17c14`
+- `target_layer`: Layer 6 output redaction (bonus control; not one of the five layers)
+- `test_mode`: unit_and_loopback_integration
+- `disabled_layers`: none (no toggle)
+- `layer4_external_state`: not under test
+- `command`: `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.unit.test_redaction tests.unit.test_redaction_call_sites -v`
+- `probe_input`: synthetic secret-shaped values (AWS-style access key, `Bearer` token, PEM private-key block, `password=...`) in tool-output and CLI-JSON fixtures, plus benign identifiers and prose. Inputs are in the test sources.
+- `observed_result`: `Ran 29 tests`, `OK`, in three consecutive runs (29/29 each). Secret-shaped values replaced with `[REDACTED]`; identifiers and benign prose unchanged.
+- `verdict`: **PASS**
+- `evidence_ref`: test sources `tests/unit/test_redaction.py`, `tests/unit/test_redaction_call_sites.py`; WSL logs kept outside the repository.
+- **Scope limitations:**
+  1. Regex-based, known shapes only. This is not a DLP system (see `docs/WATCHTOWER_DESIGN.md` §8.7).
+  2. Redaction before audit submission is not implemented (see README Limitations).
+  3. Unit and in-process only; no Docker runtime and no Layer 4 involvement.
+  4. Not counted among the five layers; no toggle, so "layer off" is not applicable.
+- **Run history:** one invocation exited 2 while printing `OK`; not reproduced in 5+ reruns; cause unknown. Its log is kept outside the repository.
+
+#### `L7-UNIT-01` — rate limit and gateway circuit breaker, unit and loopback integration (PASS, 26/26)
+
+- `probe_id`: L7-UNIT-01
+- `timestamp_utc`: 2026-12-20T15:55Z (approximate; from the first recorded run's log file time)
+- `git_commit`: `9e17c14`
+- `target_layer`: Layer 7 availability controls (bonus control; not one of the five layers)
+- `test_mode`: unit_and_loopback_integration
+- `disabled_layers`: none (no toggle)
+- `layer4_external_state`: not under test
+- `command`: `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.unit.test_policy_limits tests.integration.test_policy_limits_server -v`
+- `probe_input`: per-identity call bursts past the token bucket; repeated gateway 5xx responses for the breaker; unauthenticated requests. Inputs are in the test sources.
+- `observed_result`: `Ran 26 tests`, `OK`, in three consecutive runs (26/26 each). Over-budget calls return `429 rate_limited` with `Retry-After` and are not forwarded. The breaker opens after 5 consecutive gateway failures. Policy denials do not trip the breaker (`watchtower/policy/server.py` lines 462–464: the breaker check runs only on the gateway forward path, and denied tools never reach it).
+- `verdict`: **PASS**
+- `evidence_ref`: test sources `tests/unit/test_policy_limits.py`, `tests/integration/test_policy_limits_server.py`; WSL logs kept outside the repository.
+- **Scope limitations:**
+  1. This record does not cover the env overrides (`POLICY_RATE_LIMIT_*`, `POLICY_BREAKER_THRESHOLD`) or the 30 s cooldown value; the defaults are read from `watchtower/policy/limits.py`.
+  2. State is in memory per Policy process; it resets on restart and is not shared between instances.
+  3. Availability controls, not authorization. A call under the rate limit is still authorized (or denied) by Layers 1–3 on its own merits.
+  4. Not counted among the five layers; no toggle.
+  5. Run history: one invocation exited 2 while printing `OK`; not reproduced in 5+ reruns; cause unknown.
 
 ## Layer 2 — Input Trust Boundary (`input_trust`) — Owner A
 

@@ -18,7 +18,7 @@ Full process: [hub submission guide](https://github.com/agentic-ai-security-biu-
 
 ## Challenge artifacts
 
-- [ ] ≥5 independent layers with probe evidence
-- [ ] `SCENARIO.md` + `TRACE.md` (or `REDTEAM.md`)
-- [ ] Feature flags / toggles to disable layers for demos
+- [x] ≥5 independent layers with probe evidence *(TRACE summary table; L1, L3 and L5 records have no tracked evidence file, L2 and L4 do)*
+- [x] `SCENARIO.md` + `TRACE.md` (or `REDTEAM.md`)
+- [x] Feature flags / toggles to disable layers for demos *(operator/test-only double gate, `WATCHTOWER_TEST_MODE=isolated_synthetic`)*
 - [ ] Demo: disable one layer live (or on recording); another still blocks
