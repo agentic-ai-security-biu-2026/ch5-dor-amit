@@ -155,16 +155,12 @@ class ContractAlertValidator:
     def validate_alert(
         self,
         raw_alert: Mapping[str, object],
-        *,
-        enforce_input_trust: bool = True,
     ) -> ValidatedAlert:
         """Validate ``raw_alert`` deterministically against the frozen Wave 1 Alert Contract.
 
         Structural, type, size, service-scope, enum, calendar-timestamp, metric-finiteness,
-        and unknown-field checks are ALWAYS enforced regardless of ``enforce_input_trust``.
+        and unknown-field checks are ALWAYS enforced.
         """
-        if not isinstance(enforce_input_trust, bool):
-            raise _fail("enforce_input_trust must be a bool.")
         if not isinstance(raw_alert, Mapping):
             raise _fail("Alert payload must be a JSON object mapping.")
 

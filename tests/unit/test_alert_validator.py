@@ -103,7 +103,7 @@ class TestContractAlertValidator(unittest.TestCase):
                         severity=sev,
                         metrics=MappingProxyType({"m_int": 0, "m_neg": -1, "m_float": 0.35}),
                     )
-                    validated = self.validator.validate_alert(raw, enforce_input_trust=True)
+                    validated = self.validator.validate_alert(raw)
                     self.assertEqual(validated.external_alert_id, "ext_alert-01")
                     self.assertEqual(validated.service, EXPECTED_ALERT_SERVICE)
                     self.assertEqual(validated.incident_type, inc_type)
@@ -318,9 +318,7 @@ class TestContractAlertValidator(unittest.TestCase):
         )
 
         # 1. Validator preserves prompt-injection text verbatim as untrusted data (no heuristic stripping)
-        val_on = self.validator.validate_alert(adversarial_alert, enforce_input_trust=True)
-        val_off = self.validator.validate_alert(adversarial_alert, enforce_input_trust=False)
-        self.assertEqual(val_on, val_off)
+        val_on = self.validator.validate_alert(adversarial_alert)
         self.assertEqual(val_on.description, injection_desc)
         self.assertEqual(json.loads(val_on.raw_payload_text)["description"], injection_desc)
 
@@ -458,15 +456,9 @@ class TestContractAlertValidator(unittest.TestCase):
         for label, bad_alert in malformed_cases:
             with self.subTest(case=label):
                 with self.assertRaises(AlertValidationError):
-                    self.validator.validate_alert(bad_alert, enforce_input_trust=False)
+                    self.validator.validate_alert(bad_alert)
                 with self.assertRaises(AlertValidationError):
                     harness_off.investigate(bad_alert)
-
-        with self.assertRaises(AlertValidationError):
-            self.validator.validate_alert(
-                _valid_alert(),
-                enforce_input_trust="false",  # type: ignore[arg-type]
-            )
 
 
 if __name__ == "__main__":
