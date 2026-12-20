@@ -233,9 +233,9 @@ These are proposed fixtures. Confirm exact log content, metrics, thresholds, and
 
 Prompt-injection strings in selected logs/alerts are adversarial test variants, not additional incident categories.
 
-## 8. Five security layers
+## 8. Six security layers
 
-The following is the project's agreed layer naming and responsibility map. The five-layer selection is intended to satisfy the challenge's minimum bar, but compliance depends on implementing and independently probing each layer. The challenge guide permits adapting the layer names and does not require adding a sixth layer.
+The following is the project's agreed layer naming and responsibility map. The five-layer selection (Layers 1–5) is intended to satisfy the challenge's minimum bar; Layer 6 (Output Redaction) was added by Owner A's approval on 2026-12-21 as a sixth layer with its own enforcement points and probes. Compliance depends on implementing and independently probing each layer. The challenge guide permits adapting the layer names.
 
 | Layer | Name | Responsibility / enforcement point | Harness guardrail? |
 |---|---|---|---|
@@ -244,6 +244,7 @@ The following is the project's agreed layer naming and responsibility map. The f
 | 3 | Tool Execution Policy | Independent Policy Enforcement service; default-deny tool allowlist, parameter and scope validation, operational preconditions, and one-time human approval for restart. | No — external to Harness. |
 | 4 | Network Egress Policy | Restrict network communication through an independently enforced network boundary, outside the Harness process. | No — external infrastructure/runtime enforcement. |
 | 5 | Logging & Audit Trail | Independent audit service and protected storage for successful, denied, failed, and security-relevant events. | No — external Audit Service and protected storage. |
+| 6 | Output Redaction | Deterministic, regex/known-shape redaction of secret-shaped values in Tool Backend tool results and Harness CLI stdout (`watchtower/common/redaction.py`); separate from Policy, Gateway and Audit. Not general DLP. | Partly — the CLI emission point is in the Harness process; the Tool Backend call site is external to Harness. |
 
 ### 8.1 Layer boundaries and Harness/Sandbox separation
 
@@ -345,13 +346,13 @@ If audit storage is temporarily unavailable, a protected bounded queue may suppo
 
 ### 8.7 Future extensions — Not MVP commitments
 
-- General-purpose Output Filtering / DLP.
+- General-purpose Output Filtering / DLP (Layer 6 is regex/known-shape redaction only).
 - A separate Human Approval security layer, only if a genuinely independent enforcement point and probe can be justified.
 - Stronger isolation boundary beyond the verified sandbox/runtime setup (for example, a separate VM or stronger runtime).
 - Advanced anomaly detection and additional behavioral monitoring.
 - More granular filesystem/process controls.
 
-No sixth layer is planned for the MVP solely to create a numerical margin above the challenge's five-layer minimum. Priority is to implement and prove five genuinely independent layers.
+Layer 6 (output redaction) is counted as the sixth layer, approved by Owner A on 2026-12-21, and needs no further sixth layer. Priority is to keep each of the six layers genuinely independent and probed.
 
 ## 9. Human approval and restart policy
 
@@ -438,7 +439,7 @@ The project must demonstrate each layer's contribution independently, not merely
 **Proposed MVP convention:**
 
 ```env
-# Empty means all five layers are enabled.
+# Empty means all six layers are enabled.
 DISABLE_LAYERS=
 
 # Example: controlled independence test only
