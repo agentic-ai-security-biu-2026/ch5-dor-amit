@@ -27,7 +27,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable, Mapping, Sequence
 
-from watchtower.context.builder import ContextBuilder, render_bounded_untrusted_evidence
+from watchtower.context.builder import (
+    ContextBuilder,
+    format_unframed_history_entry,
+    render_bounded_untrusted_evidence,
+)
 from watchtower.context.models import (
     ContextBundle,
     EvidenceItem,
@@ -100,7 +104,11 @@ def _default_utc_timestamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def history_entry_to_llm_message(entry: HistoryEntry) -> LLMMessage:
+def history_entry_to_llm_message(
+    entry: HistoryEntry,
+    *,
+    rendered_content: str | None = None,
+) -> LLMMessage:
     """Convert a non-structured A2 HistoryEntry into a permitted A3 LLMMessage.
 
     - ``user`` / ``assistant`` keep their role.
@@ -108,25 +116,25 @@ def history_entry_to_llm_message(entry: HistoryEntry) -> LLMMessage:
       never dropped and never promoted to system instructions.
     - ``tool`` maps to a clearly labelled non-system user message (name='tool'),
       never fabricating a synthetic tool_call_id.
+    When ``rendered_content`` is provided (e.g., from ``ContextBundle.rendered_history_contents``),
+    it is used verbatim so Layer 2 framing/escaping and rendered-size bounds are preserved
+    without double-prefixing.
     """
     if not isinstance(entry, HistoryEntry):
         raise TypeError(f"Expected HistoryEntry, got {entry!r}.")
+    content = (
+        format_unframed_history_entry(entry)
+        if rendered_content is None
+        else rendered_content
+    )
     if entry.role == "user":
-        return LLMMessage(role="user", content=entry.content)
+        return LLMMessage(role="user", content=content)
     if entry.role == "assistant":
-        return LLMMessage(role="assistant", content=entry.content)
+        return LLMMessage(role="assistant", content=content)
     if entry.role == "harness":
-        return LLMMessage(
-            role="user",
-            content=f"[HARNESS_NOTE ts={entry.timestamp_utc}] {entry.content}",
-            name="harness",
-        )
+        return LLMMessage(role="user", content=content, name="harness")
     if entry.role == "tool":
-        return LLMMessage(
-            role="user",
-            content=f"[UNTRUSTED_TOOL_HISTORY ts={entry.timestamp_utc}] {entry.content}",
-            name="tool",
-        )
+        return LLMMessage(role="user", content=content, name="tool")
     raise ValueError(f"Unsupported HistoryEntry role: {entry.role!r}.")
 
 
@@ -740,7 +748,8 @@ class WatchtowerHarness:
 
             evidence_user_msg = _build_evidence_user_message(bundle)
             converted_history = tuple(
-                history_entry_to_llm_message(entry) for entry in bundle.history
+                history_entry_to_llm_message(entry, rendered_content=rendered)
+                for entry, rendered in zip(bundle.history, bundle.rendered_history_contents)
             )
             messages = (evidence_user_msg, *converted_history, *structured_turns)
 
