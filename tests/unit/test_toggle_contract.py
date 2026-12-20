@@ -26,11 +26,11 @@ from watchtower.contracts import (
 
 
 class TestContractConstants(unittest.TestCase):
-    def test_five_authoritative_layer_identifiers(self) -> None:
+    def test_six_authoritative_layer_identifiers(self) -> None:
         self.assertEqual(CONTRACT_VERSION, "1.0.0")
         self.assertEqual(
             VALID_LAYER_IDS,
-            frozenset({"identity", "input_trust", "tool_policy", "network_egress", "audit"}),
+            frozenset({"identity", "input_trust", "tool_policy", "network_egress", "audit", "output_redaction"}),
         )
 
     def test_network_egress_has_no_scoped_application_env_var(self) -> None:
@@ -40,7 +40,7 @@ class TestContractConstants(unittest.TestCase):
                 self.assertNotIn(LayerId.NETWORK_EGRESS, allowed)
 
     def test_harness_mvp_scope_has_input_trust_only(self) -> None:
-        self.assertEqual(SERVICE_ALLOWED_TOGGLES["harness"], frozenset({LayerId.INPUT_TRUST}))
+        self.assertEqual(SERVICE_ALLOWED_TOGGLES["harness"], frozenset({LayerId.INPUT_TRUST, LayerId.OUTPUT_REDACTION}))
 
     def test_audit_service_scope_has_identity_and_audit(self) -> None:
         self.assertEqual(
@@ -113,7 +113,7 @@ class TestOperatorGlobalParsing(unittest.TestCase):
 
         cfg_all = parse_operator_toggle_config(
             {
-                DISABLE_LAYERS_ENV_VAR: "identity,input_trust,tool_policy,network_egress,audit",
+                DISABLE_LAYERS_ENV_VAR: "identity,input_trust,tool_policy,network_egress,audit,output_redaction",
                 TEST_MODE_ENV_VAR: REQUIRED_TEST_MODE_VALUE,
             }
         )
@@ -295,7 +295,7 @@ class TestServiceScopedLoading(unittest.TestCase):
     def test_round_trip_derive_then_load_for_every_service(self) -> None:
         cfg = parse_operator_toggle_config(
             {
-                DISABLE_LAYERS_ENV_VAR: "identity,input_trust,tool_policy,network_egress,audit",
+                DISABLE_LAYERS_ENV_VAR: "identity,input_trust,tool_policy,network_egress,audit,output_redaction",
                 TEST_MODE_ENV_VAR: REQUIRED_TEST_MODE_VALUE,
             }
         )
