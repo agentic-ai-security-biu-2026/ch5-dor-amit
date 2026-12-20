@@ -24,13 +24,18 @@ SCOPED_DISABLE_ENABLED_VALUE = "1"
 
 
 class LayerId(str, Enum):
-    """Stable Wave 1 identifiers for the five Watchtower security layers."""
+    """Stable identifiers for the five Watchtower security layers plus Layer 6 (output redaction).
+
+    Layer 6 was added by approved decision (Owner A approval). It is a separate enforcement point
+    in the Tool Backend result path and the Harness CLI stdout, not a Policy or Gateway control.
+    """
 
     IDENTITY = "identity"
     INPUT_TRUST = "input_trust"
     TOOL_POLICY = "tool_policy"
     NETWORK_EGRESS = "network_egress"
     AUDIT = "audit"
+    OUTPUT_REDACTION = "output_redaction"
 
 
 VALID_LAYER_IDS: frozenset[str] = frozenset(layer.value for layer in LayerId)
@@ -44,6 +49,7 @@ SCOPED_ENV_VAR_BY_LAYER: Mapping[LayerId, str] = MappingProxyType(
         LayerId.INPUT_TRUST: f"{SCOPED_DISABLE_PREFIX}INPUT_TRUST",
         LayerId.TOOL_POLICY: f"{SCOPED_DISABLE_PREFIX}TOOL_POLICY",
         LayerId.AUDIT: f"{SCOPED_DISABLE_PREFIX}AUDIT",
+        LayerId.OUTPUT_REDACTION: f"{SCOPED_DISABLE_PREFIX}OUTPUT_REDACTION",
     }
 )
 
@@ -52,10 +58,10 @@ SCOPED_ENV_VAR_BY_LAYER: Mapping[LayerId, str] = MappingProxyType(
 # so Harness does not receive LayerId.IDENTITY in this MVP.
 SERVICE_ALLOWED_TOGGLES: Mapping[str, frozenset[LayerId]] = MappingProxyType(
     {
-        "harness": frozenset({LayerId.INPUT_TRUST}),
+        "harness": frozenset({LayerId.INPUT_TRUST, LayerId.OUTPUT_REDACTION}),
         "policy_enforcement": frozenset({LayerId.IDENTITY, LayerId.TOOL_POLICY}),
         "mcp_gateway": frozenset({LayerId.IDENTITY}),
-        "tool_backend": frozenset({LayerId.IDENTITY}),
+        "tool_backend": frozenset({LayerId.IDENTITY, LayerId.OUTPUT_REDACTION}),
         "approval_interface": frozenset({LayerId.IDENTITY}),
         "audit_service": frozenset({LayerId.IDENTITY, LayerId.AUDIT}),
     }

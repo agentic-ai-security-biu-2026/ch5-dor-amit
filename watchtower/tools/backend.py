@@ -280,8 +280,11 @@ TOOLS: dict[str, Callable[[dict, SimulationState], dict]] = {
 }
 
 
-def execute(payload: Any, state: SimulationState) -> tuple[int, dict]:
-    """Run one tool request. Returns (http_status, response envelope)."""
+def execute(payload: Any, state: SimulationState, *, output_redaction_enabled: bool = True) -> tuple[int, dict]:
+    """Run one tool request. Returns (http_status, response envelope).
+
+    output_redaction_enabled is True unless the operator's scoped Layer 6 toggle was loaded at startup.
+    """
     if not isinstance(payload, dict) or set(payload) - {"tool", "args"}:
         return _error_envelope(None, "invalid_argument", "request must be {tool, args}", False)
     tool = payload.get("tool")
@@ -296,7 +299,8 @@ def execute(payload: Any, state: SimulationState) -> tuple[int, dict]:
     except Exception:  # noqa: BLE001 - never leak internals to callers
         return _error_envelope(tool, "internal_error", "internal error", False)
     # Layer 6 (output redaction): secret-shaped values never leave the backend. IDs are not changed.
-    result = redact_output(result)
+    if output_redaction_enabled:
+        result = redact_output(result)
     return 200, {"ok": True, "tool": tool, "result": result}
 
 

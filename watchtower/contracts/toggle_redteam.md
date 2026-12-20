@@ -24,7 +24,7 @@ This contract defines the normative rules for selectively disabling Watchtower's
 
 ## 2. Stable Layer Identifiers
 
-Exactly five lowercase ASCII identifiers are valid in `DISABLE_LAYERS`:
+Exactly six lowercase ASCII identifiers are valid in `DISABLE_LAYERS`: the five security layers and `output_redaction` (Layer 6, added by approved decision; see §Layer 6 below).
 
 | Identifier | Layer | Enforcement Point | Primary Owner |
 |---|---|---|---|
@@ -33,6 +33,7 @@ Exactly five lowercase ASCII identifiers are valid in `DISABLE_LAYERS`:
 | `tool_policy` | Layer 3 — Tool Execution Policy | Independent Policy Enforcement service | Owner B |
 | `network_egress` | Layer 4 — Network Egress Policy | External runtime/network boundary outside Harness (OpenShell or external firewall/proxy) | Owner A |
 | `audit` | Layer 5 — Logging & Audit Trail | Independent Audit Service & protected storage | Owner A |
+| `output_redaction` | Layer 6 — Output Redaction | Tool Backend tool-result path (`watchtower/tools/backend.py`) and Harness CLI stdout (`watchtower/agent/__main__.py`). Separate from Policy, Gateway and Audit | Owner B (Tool Backend); Owner A (Harness CLI) |
 
 No aliases (such as `auth`, `inputval`, `netpolicy`, `toolpolicy`, `outputdlp`, or `layer1`) are accepted.
 
@@ -50,7 +51,7 @@ No aliases (such as `auth`, `inputval`, `netpolicy`, `toolpolicy`, `outputdlp`, 
   2. When `DISABLE_LAYERS` is non-empty:
      - `WATCHTOWER_TEST_MODE` must equal exactly `isolated_synthetic`; missing or any other value MUST fail explicitly with `ToggleConfigError`.
 - **Guardrail Warning:** `WATCHTOWER_TEST_MODE=isolated_synthetic` is a **configuration guardrail, not proof of runtime isolation**. The operator/test runner must independently ensure it executes only against an isolated local environment with synthetic data.
-- **Strict Parsing:** `DISABLE_LAYERS` accepts only comma-separated unique identifiers from the five-item set. Leading/trailing/internal whitespace, empty tokens, stray commas, duplicate identifiers, wrong case, and unknown identifiers MUST raise `ToggleConfigError` with no silent normalization.
+- **Strict Parsing:** `DISABLE_LAYERS` accepts only comma-separated unique identifiers from the six-item set. Leading/trailing/internal whitespace, empty tokens, stray commas, duplicate identifiers, wrong case, and unknown identifiers MUST raise `ToggleConfigError` with no silent normalization.
 
 ---
 
@@ -64,10 +65,10 @@ Only the external Operator/Test Runner parses raw `DISABLE_LAYERS`. After valida
 
 | Target Service | Allowed Scoped Disable Vars (Injected Only When Relevant Layer Is Disabled) | `WATCHTOWER_TEST_MODE` Passed? | Raw `DISABLE_LAYERS`? | Layer 4 Toggle? |
 |---|---|---|---|---|
-| `harness` | `WATCHTOWER_SCOPED_DISABLE_INPUT_TRUST=1` | Only when `input_trust` is disabled; otherwise `{}` | **Never** | **Never** |
+| `harness` | `WATCHTOWER_SCOPED_DISABLE_INPUT_TRUST=1`, `WATCHTOWER_SCOPED_DISABLE_OUTPUT_REDACTION=1` | Only when `input_trust` and/or `output_redaction` is disabled; otherwise `{}` | **Never** | **Never** |
 | `policy_enforcement` | `WATCHTOWER_SCOPED_DISABLE_IDENTITY=1`, `WATCHTOWER_SCOPED_DISABLE_TOOL_POLICY=1` | Only when `identity` and/or `tool_policy` is disabled; otherwise `{}` | **Never** | **Never** |
 | `mcp_gateway` | `WATCHTOWER_SCOPED_DISABLE_IDENTITY=1` | Only when `identity` is disabled; otherwise `{}` | **Never** | **Never** |
-| `tool_backend` | `WATCHTOWER_SCOPED_DISABLE_IDENTITY=1` | Only when `identity` is disabled; otherwise `{}` | **Never** | **Never** |
+| `tool_backend` | `WATCHTOWER_SCOPED_DISABLE_IDENTITY=1`, `WATCHTOWER_SCOPED_DISABLE_OUTPUT_REDACTION=1` | Only when `identity` and/or `output_redaction` is disabled; otherwise `{}` | **Never** | **Never** |
 | `approval_interface` | `WATCHTOWER_SCOPED_DISABLE_IDENTITY=1` | Only when `identity` is disabled; otherwise `{}` | **Never** | **Never** |
 | `audit_service` | `WATCHTOWER_SCOPED_DISABLE_IDENTITY=1`, `WATCHTOWER_SCOPED_DISABLE_AUDIT=1` | Only when `identity` and/or `audit` is disabled; otherwise `{}` | **Never** | **Never** |
 
@@ -128,6 +129,12 @@ Disabling one layer affects only its own enforcement/recording point and must ne
 ### Layer 3 (`tool_policy`)
 - Disables Policy Enforcement authorization checks (allowlist, parameter/scope validation, restart preconditions/approval checks) in controlled tests. Does not disable Layer 1 authentication, does not create a network route around Layer 4, and does not disable Layer 5 audit recording.
 
+### Layer 6 (`output_redaction`)
+- Disables the deterministic secret-shape redaction (`watchtower/common/redaction.py`) at the Tool Backend result path and the Harness CLI stdout. Nothing else changes: identifiers, Policy decisions, Gateway routing and Audit are unaffected.
+- Scoped env var `WATCHTOWER_SCOPED_DISABLE_OUTPUT_REDACTION=1` is honoured only in `tool_backend` and `harness`, only under the double gate (`WATCHTOWER_TEST_MODE=isolated_synthetic`). The raw `DISABLE_LAYERS` key is refused in every service.
+- Fail-closed default: when the toggle is absent, redaction runs. A missing or malformed toggle never disables it.
+- Pattern matching is best effort (known shapes only). It is not a complete DLP guarantee.
+
 ### Layer 4 (`network_egress`) — External-Only Control
 - Disabled **strictly externally** by the Operator/Test Runner at the real network enforcement point (OpenShell policy or external firewall/proxy rule / verified Compose overlay).
 - Harness never reads `network_egress` and never controls its own network enforcement. Setting `DISABLE_LAYERS=network_egress` yields `{}` for Harness.
@@ -152,7 +159,7 @@ Every probe run recorded in `../../TRACE.md` (and modeled by `RedTeamProbeRecord
 | `probe_id` | Stable probe identifier (e.g., `L1-ISO-01`, `L4-ISO-01`, `L5-L3-FAILCLOSED-01`) |
 | `timestamp_utc` | ISO-8601 UTC timestamp |
 | `git_commit` | Short commit SHA of tested revision |
-| `target_layer` | One of the five `LayerId` values |
+| `target_layer` | One of the six `LayerId` values |
 | `test_mode` | `all_enabled` \| `target_disabled` \| `single_layer_isolation` \| `defense_in_depth` |
 | `disabled_layers` | Exact operator `DISABLE_LAYERS` string (empty string `""` when all enabled) |
 | `layer4_external_state` | `ENFORCED` \| `DISABLED_EXTERNALLY` |

@@ -26,6 +26,7 @@ from watchtower.common.audit_client import AuditClient
 from watchtower.common.audit_emitter import BestEffortAuditEmitter
 from watchtower.common.audit_events import build_event
 from watchtower.common.audit_queue import DEFAULT_CLOSE_DEADLINE_SECONDS
+from watchtower.contracts import LayerId, ToggleConfigError, load_service_toggles
 from watchtower.common.correlation import (
     CorrelationError,
     canonical_audit_incident_id,
@@ -89,6 +90,7 @@ def make_handler(
     state: SimulationState,
     *,
     audit_emitter: BestEffortAuditEmitter | None = None,
+    output_redaction_enabled: bool = True,
 ) -> type[BaseHTTPRequestHandler]:
     emitter = audit_emitter if audit_emitter is not None else BestEffortAuditEmitter(None, source=SERVICE)
 
@@ -179,7 +181,7 @@ def make_handler(
                 return self._send(400, {"ok": False, "tool": None,
                                         "error": {"code": "invalid_argument", "message": "body must be JSON", "retryable": False}})
             try:
-                status, body = execute(payload, state)
+                status, body = execute(payload, state, output_redaction_enabled=output_redaction_enabled)
             except Exception:
                 _emit_backend_event(
                     event_type="service_error_observed",
@@ -222,9 +224,13 @@ def create_server(
     *,
     audit_client: AuditClient | None = None,
     audit_emitter: BestEffortAuditEmitter | None = None,
+    output_redaction_enabled: bool = True,
 ) -> ThreadingHTTPServer:
     emitter = audit_emitter if audit_emitter is not None else BestEffortAuditEmitter(audit_client, source=SERVICE)
-    server = ThreadingHTTPServer((host, port), make_handler(inbound, state, audit_emitter=emitter))
+    server = ThreadingHTTPServer(
+        (host, port),
+        make_handler(inbound, state, audit_emitter=emitter, output_redaction_enabled=output_redaction_enabled),
+    )
     server.audit_emitter = emitter  # type: ignore[attr-defined]
     return server
 
@@ -233,7 +239,12 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
     try:
         inbound, audit_client = load_auth_and_audit()
+        # Layer 6 scoped toggle: validated under the same double gate as every other service toggle.
+        output_redaction_enabled = load_service_toggles(SERVICE, os.environ).is_enabled(LayerId.OUTPUT_REDACTION)
     except ConfigError as err:
+        print(f"tool-backend: {err}", file=sys.stderr)
+        return 2
+    except ToggleConfigError as err:
         print(f"tool-backend: {err}", file=sys.stderr)
         return 2
     # Phase 5: intents left open by a crash become 'unknown'. Restart is still refused by TOOLS.
@@ -251,6 +262,7 @@ def main() -> int:
         host,
         port,
         audit_client=audit_client,
+        output_redaction_enabled=output_redaction_enabled,
     )
     print(f"tool-backend listening on {host}:{port}", file=sys.stderr)
     try:

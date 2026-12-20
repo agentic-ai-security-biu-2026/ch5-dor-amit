@@ -480,6 +480,34 @@ The `L2-ISO-01` and `L2-XL3-01` records above are preserved verbatim as captured
 
 ---
 
+## Layer 6 — Output Redaction (`output_redaction`) — approved sixth layer
+
+Approval: Asaf (Owner A) agreed to count output redaction as a sixth independent layer on 2026-12-21, with a toggle and probes. The five-layer list in `AGENTS.md` is unchanged in this PR and should be updated by Owner A.
+
+- **Enforcement points (separate from Policy, Gateway and Audit):** Tool Backend result path (`watchtower/tools/backend.py`, `execute()`, after the tool runs and before the response leaves the process) and Harness CLI stdout (`watchtower/agent/__main__.py`, the only JSON emission point).
+- **Toggle:** `LayerId.OUTPUT_REDACTION` = `output_redaction`. Scoped variable `WATCHTOWER_SCOPED_DISABLE_OUTPUT_REDACTION=1`, honoured only in `tool_backend` and `harness`, only under `WATCHTOWER_TEST_MODE=isolated_synthetic`. Raw `DISABLE_LAYERS` is refused in every service. Fail-closed default: no toggle means redaction runs.
+- **Synthetic secret only:** `password=Hunter2-SuperSecret` injected into the simulation state fixture or the CLI `process.cmdline` test input.
+- **Limits:** regex/known shapes only (`redact_text`, four patterns). Not a complete DLP guarantee.
+
+| Probe | Command | `disabled_layers` (operator) | Derived service env | Enforcement point | Expected | Observed | Verdict | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| `L6-ISO-01` off | `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.security.layer6_output_redaction.test_layer6_probes.L6IsolationProbe.test_l6_iso_01_off_returns_raw_secret tests.security.layer6_output_redaction.test_layer6_probes.L6CliProbe.test_l6_cli_off_leaves_stdout_raw` | `output_redaction` | `tool_backend`: `WATCHTOWER_TEST_MODE=isolated_synthetic`, `WATCHTOWER_SCOPED_DISABLE_OUTPUT_REDACTION=1` | Backend `execute()` and CLI stdout | Raw secret returned; no `output_filter` | Raw secret returned; no `output_filter` | PASS | `tests/security/layer6_output_redaction/test_layer6_probes.py` |
+| `L6-ISO-01` on | `... L6IsolationProbe.test_l6_iso_01_on_returns_redacted L6CliProbe.test_l6_cli_on_redacts_stdout` | none (`""`) | `{}` | same | `[REDACTED]`, `output_filter` flagged | as expected | PASS | same file |
+| `L6-XL-01` | `... L6CrossLayerProbe.test_l6_xl_01_other_layers_off_secret_still_redacted` | `identity,input_trust,tool_policy` (L6 on) | `tool_backend`: `WATCHTOWER_TEST_MODE=isolated_synthetic`, `WATCHTOWER_SCOPED_DISABLE_IDENTITY=1` only | Backend `execute()` | Secret still `[REDACTED]` | as expected | PASS | same file |
+
+Notes on `L6-XL-01`: `tool_backend` is authorized only for the identity toggle. Layers 2 and 3 are enforced in other services, so their disabled state does not reach the backend process. The probe shows the backend result path still redacts with L1 off. It does not run a live Harness, Policy or Gateway stack.
+
+Negative cases (same file, `L6NegativeToggleTests`): raw `DISABLE_LAYERS` refused in `tool_backend`; scoped var out of scope in `policy_enforcement`, `mcp_gateway`, `approval_interface` and `audit_service`; scoped var refused without the double gate; values other than `"1"` refused; Layer 6 not readable from the `mcp_gateway` view; `output_redaction` present in `IMPLEMENTED_TOGGLES` (otherwise startup fails closed); default with no toggle is redaction on.
+
+Test run (branch `feat/l6-output-redaction-toggle` on `origin/main` `9c97cfd`):
+- Focused: `tests.security.layer6_output_redaction.test_layer6_probes` + `tests.unit.test_toggle_contract` → 43 tests, OK.
+- Full: `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -t .` → 782 tests, 7 errors, 1 skipped.
+- Baseline on untouched `origin/main` (same command): 770 tests, the same 7 errors. The 12 new tests all pass.
+- The 7 errors are environmental on Windows: 6 from `os.getuid()` in `watchtower/agent/__main__.py:153` (not available on Windows), and 1 `WinError 193` in `test_gen_audit_tls_certs_permissions_sans_and_ssl_verification` (OpenSSL binary).
+- WSL (Ubuntu) was not usable from this environment (`Wsl/Service/E_UNEXPECTED`), so these runs are on Windows Python. The 6 `getuid` errors should clear on Linux/WSL; not verified here.
+
+Not changed: other layers' claims, Compose/infra, AGENTS.md, the Layer 6 scope-decision note at line 219, and the summary table of counted layers. Owner A should update those after reviewing this PR.
+
 ## Round A — Integration, Runtime and Evidence Refresh (2026-12-20)
 
 This section reconciles the December 20, 2026 Round A verification and recovery results on `main` (base commit `008a3e2` plus the then-current uncommitted Round A working-tree changes). All historical records above remain unchanged. Evidence provenance is labeled explicitly as:
