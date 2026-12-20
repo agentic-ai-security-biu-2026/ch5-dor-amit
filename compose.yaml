@@ -22,7 +22,7 @@ services:
     environment:
       HOME: /var/lib/openshell
     volumes:
-      - ${OPENSHELL_DATA:-/tmp/openshell-biu-lab}:/var/lib/openshell:z
+      - openshell-data:/var/lib/openshell
 
   openshell-gateway:
     image: ${OPENSHELL_GATEWAY_IMAGE:-quay.io/ai-openshell/gateway@sha256:c171c95261db6e0d9e245057f21b70896ac9c435d2bc383415914ee72fab3a8c}
@@ -38,7 +38,7 @@ services:
       - "127.0.0.1:${OPENSHELL_HEALTH_PORT:-8081}:8081"
     volumes:
       - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:z
-      - ${OPENSHELL_DATA:-/tmp/openshell-biu-lab}:/var/lib/openshell:z
+      - openshell-data:/var/lib/openshell
       - ./infra/openshell/gateway.toml:/etc/openshell/gateway.toml:ro,z
     environment:
       OPENSHELL_GATEWAY_CONFIG: /etc/openshell/gateway.toml
@@ -46,3 +46,6 @@ services:
       XDG_DATA_HOME: /var/lib/openshell
       HOME: /var/lib/openshell
       DOCKER_HOST: unix:///var/run/docker.sock
+
+volumes:
+  openshell-data:

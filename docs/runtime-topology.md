@@ -64,36 +64,64 @@ Harness (OpenShell sandbox, NETWORKS: none)
 ## C. Compose Startup, Inspection, and Shutdown
 
 ### Prerequisites
-1. Generate local Policy TLS certificates on the host:
+1. Copy `.env.example` to `.env` (never commit `.env`), and verify `DOCKER_SOCKET=/var/run/docker.sock` for Docker Desktop.
+2. Generate both sets of local TLS certificates on the host (private CA keys stay host-only under mode `0700` directories):
    ```bash
    ./infra/scripts/gen_policy_tls_certs.sh
+   ./infra/scripts/gen_audit_tls_certs.sh
    ```
-2. Provide distinct 64-hex Layer 1 tokens (`WATCHTOWER_TOKEN_HARNESS`, `WATCHTOWER_TOKEN_POLICY_ENFORCEMENT`, `WATCHTOWER_TOKEN_MCP_GATEWAY`, `WATCHTOWER_TOKEN_ONCALL_ENGINEER`) via local gitignored `.env` or an explicit `--env-file` (generated via `python3 -m watchtower.identity generate`).
+3. Ensure both bind-mounted Nginx config files are readable by unprivileged Nginx (UID `101`, mode `0644`). Do **not** recursively `chmod` `infra/egress/`, and keep `infra/egress/certs/` and `infra/egress/audit-certs/` at mode `0700`:
+   ```bash
+   chmod 0644 infra/egress/policy-tls-nginx.conf infra/egress/audit-tls-nginx.conf
+   ```
+   *(Local host-filesystem permission changes are not tracked in Git.)*
+4. Generate and populate all **six** distinct 64-hex Layer 1 bearer tokens in `.env` using `python3 -m watchtower.identity generate` (never commit tokens; never pass `TF_API_KEY` or other `TF_*` provider credentials into the Harness sandbox):
+   - `WATCHTOWER_TOKEN_HARNESS` (Harness → Policy Enforcement)
+   - `WATCHTOWER_TOKEN_POLICY_ENFORCEMENT` (Policy → MCP Gateway, Approval Interface, Audit Service)
+   - `WATCHTOWER_TOKEN_MCP_GATEWAY` (MCP Gateway → Tool Backend, Audit Service)
+   - `WATCHTOWER_TOKEN_TOOL_BACKEND` (Tool Backend → Audit Service)
+   - `WATCHTOWER_TOKEN_ONCALL_ENGINEER` (On-call Engineer → Approval Interface)
+   - `WATCHTOWER_TOKEN_APPROVAL_INTERFACE` (Approval Interface → Audit Service)
+   *(No separate `WATCHTOWER_TOKEN_AUDIT_SERVICE` exists; Audit is receiver-only and authenticates the four producer tokens above.)*
+5. OpenShell Gateway configuration is self-contained in `infra/openshell/gateway.toml` (no `../lab` dependency) with `compute_driver = "docker"`.
 
-### Verified Multi-File Compose Commands
+### Verified Four-File Compose Commands (`-p watchtower`)
 
 - **Validate merged configuration (without printing secret values):**
   ```bash
-  docker compose -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml config --no-interpolate
+  docker compose -p watchtower -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml -f compose.audit.yaml config -q
   ```
-- **Build and start the Watchtower + OpenShell stack:**
+- **Build and start the complete Watchtower + OpenShell + Audit stack:**
   ```bash
-  docker compose -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml up -d --build
+  docker compose -p watchtower -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml -f compose.audit.yaml up -d --build
   ```
+  *(Note: `compose.l5-iso.yaml` is a separate isolated test project named `watchtower-l5-iso` for `L5-ISO-01` and is **not** part of the normal MVP stack.)*
 - **Inspect service status and health:**
   ```bash
-  docker compose -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml ps -a
+  docker compose -p watchtower -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml -f compose.audit.yaml ps -a
   curl -fsS http://127.0.0.1:8081/healthz
+  openshell status
   ```
 - **View correlated service logs:**
   ```bash
-  docker compose -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml logs --no-color watchtower-policy-tls watchtower-policy watchtower-mcp-gateway watchtower-tool-backend
+  docker compose -p watchtower -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml -f compose.audit.yaml logs --no-color watchtower-policy-tls watchtower-policy watchtower-mcp-gateway watchtower-tool-backend watchtower-audit-tls watchtower-audit watchtower-approval
   ```
-- **Stop the Watchtower project safely (delete active sandboxes first):**
+- **Stop the Watchtower project safely (delete temporary sandboxes first; do not delete a persistent `watchtower-harness` sandbox as part of routine shutdown):**
   ```bash
-  openshell --gateway-endpoint http://127.0.0.1:8080 sandbox delete watchtower-harness
-  docker compose -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml down
+  openshell --gateway-endpoint http://127.0.0.1:8080 sandbox delete wt-harness-l4
+  docker compose -p watchtower -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml -f compose.audit.yaml down
   ```
+  *(Note: `wt-harness-l4` is an example name; replace it with the actual temporary sandbox name from `openshell sandbox list`.)*
+  > **Data-preservation warning:** Do **not** run `docker compose down -v` on the live `watchtower` project. `-v` deletes named volumes, including persistent Audit data (`watchtower_audit-data`) and OpenShell Gateway state (`watchtower_openshell-data`).
+
+### OpenShell Named Volume & Sandbox Recreation
+- Both `openshell-init` and `openshell-gateway` mount the Compose named volume `openshell-data` at `/var/lib/openshell` (physical Docker volume `watchtower_openshell-data` under project `watchtower`). `.env.example` no longer defines `OPENSHELL_DATA`.
+- After migrating to or initializing a fresh `watchtower_openshell-data` volume, prior sandboxes are no longer registered (`openshell sandbox list` reports none). Confirm `openshell status` reports `Connected` and `watchtower-harness:layer4` is built, then create a sandbox (example name `wt-harness-l4`):
+  ```bash
+  openshell sandbox create --name wt-harness-l4 --from watchtower-harness:layer4 --policy infra/egress/harness-policy.yaml --no-auto-providers --no-credential-warnings --detach -- /bin/sh -c 'sleep infinity'
+  openshell sandbox list
+  ```
+- Delete temporary probe sandboxes explicitly (`openshell sandbox delete wt-harness-l4`) when finished. `L4-ISO-01` creates and tears down its own separate isolated stack automatically.
 
 ### Startup Dependency Order
 1. `openshell-init` (`service_completed_successfully`) → `openshell-gateway`
@@ -110,10 +138,13 @@ Harness (OpenShell sandbox, NETWORKS: none)
 | :--- | :--- | :--- |
 | `POLICY_URL` | Harness sandbox (`https://172.28.10.10:8443`) | HTTPS Policy TLS Sidecar endpoint (`HttpPolicyClient` enforces HTTPS for non-loopback/non-allowlisted hosts). |
 | `WATCHTOWER_TOKEN_HARNESS` | Operator env → Harness (`--env-from`) & `watchtower-policy` | Layer 1 bearer token authenticating Harness to Policy Enforcement. Never passed on CLI argv or logged. |
-| `WATCHTOWER_TOKEN_POLICY_ENFORCEMENT` | `watchtower-policy` & `watchtower-mcp-gateway` | Layer 1 bearer token for Policy → MCP Gateway. |
-| `WATCHTOWER_TOKEN_MCP_GATEWAY` | `watchtower-mcp-gateway` & `watchtower-tool-backend` | Layer 1 bearer token for MCP Gateway → Tool Backend. |
+| `WATCHTOWER_TOKEN_POLICY_ENFORCEMENT` | `watchtower-policy`, `watchtower-mcp-gateway`, `watchtower-approval`, `watchtower-audit` | Layer 1 bearer token for Policy → MCP Gateway, Approval Interface, and Audit Service. |
+| `WATCHTOWER_TOKEN_MCP_GATEWAY` | `watchtower-mcp-gateway`, `watchtower-tool-backend`, `watchtower-audit` | Layer 1 bearer token for MCP Gateway → Tool Backend and Audit Service. |
+| `WATCHTOWER_TOKEN_TOOL_BACKEND` | `watchtower-tool-backend` & `watchtower-audit` | Layer 1 bearer token for Tool Backend → Audit Service. |
+| `WATCHTOWER_TOKEN_ONCALL_ENGINEER` | Operator env / `watchtower-approval` | Layer 1 bearer token authenticating the simulated On-call Engineer to Approval Interface. |
+| `WATCHTOWER_TOKEN_APPROVAL_INTERFACE` | `watchtower-approval` & `watchtower-audit` | Layer 1 bearer token for Approval Interface → Audit Service. |
 | `DOCKER_SOCKET` | Operator `.env` / Compose env (default `/var/run/docker.sock`) | Mounted solely into `openshell-gateway`. |
-| `OPENSHELL_DATA` | Operator `.env` / Compose env (default `/tmp/openshell-biu-lab`) | Persistent state directory for `openshell-init` and `openshell-gateway` (see Section K). |
+| `openshell-data` *(named volume; replaces former `OPENSHELL_DATA`)* | `compose.yaml` (`volumes:`) | Compose-managed named volume mounted at `/var/lib/openshell` on both `openshell-init` and `openshell-gateway`. Docker prefixes the physical volume with the Compose project name (`watchtower_openshell-data` for project `watchtower`). `.env.example` no longer defines `OPENSHELL_DATA`. |
 | `OPENSHELL_PORT`, `OPENSHELL_HEALTH_PORT` | Operator `.env` / Compose env (defaults `8080`, `8081`) | Loopback-only host ports for `openshell-gateway`. |
 
 ### Strict Provider Credential Boundary
@@ -132,11 +163,11 @@ Harness (OpenShell sandbox, NETWORKS: none)
   - `policy-tls.key` (`0600`) and `policy-tls.crt` (`0644`) — mounted `:ro` individually into `watchtower-policy-tls-init` only.
 - **Sidecar volume (`policy-tls-certs`):** `watchtower-policy-tls-init` (`network_mode: none`, `cap_drop: [ALL]`, `cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]`) installs `policy-tls.crt` (`0440`, `101:101`) and `policy-tls.key` (`0400`, `101:101`) into `/run/tls-out` (`0750`, `0:101`). `watchtower-policy-tls` (UID/GID `101:101`) mounts `policy-tls-certs` **read-only** at `/etc/nginx/certs:ro`. No other application container mounts this volume.
 
-### Certificate Rotation Sequence (Current Implementation)
+### Certificate Rotation Sequence (Init Container-Based Replacement Workflow, Non-Atomic)
 1. Generate replacement CA and leaf certificates on the host: `./infra/scripts/gen_policy_tls_certs.sh`.
-2. Refresh `policy-tls-certs`, recreate the TLS Sidecar, and rebuild `watchtower-harness:layer4`:
+2. Run the Init Container-based replacement workflow (`watchtower-policy-tls-init` executes separate `rm -f` followed by `cp` operations into `policy-tls-certs`), recreate the TLS Sidecar, and rebuild `watchtower-harness:layer4`:
    ```bash
-   docker compose -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml up -d --build --force-recreate watchtower-policy-tls-init watchtower-policy-tls watchtower-harness-image
+   docker compose -p watchtower -f compose.yaml -f compose.backend-dev.yaml -f compose.layer4.yaml -f compose.audit.yaml up -d --build --force-recreate watchtower-policy-tls-init watchtower-policy-tls watchtower-harness-image
    ```
 3. Delete and recreate the active OpenShell `watchtower-harness` sandbox from the rebuilt `watchtower-harness:layer4` image.
 4. Verify positive HTTPS connectivity (`L4-P01`) and untrusted-certificate rejection (`L4-P02`).
@@ -169,6 +200,18 @@ openshell --gateway-endpoint http://127.0.0.1:8080 policy get watchtower-harness
 
 Entry point: `python3 -m tests.security.layer4_network` (`tests/security/layer4_network/`).
 
+- **CLI flags:** `--gateway-endpoint`, `--sandbox-name`, `--probes <IDs...>`, `--output-json <path>`. Example:
+  ```bash
+  python3 -m tests.security.layer4_network --sandbox-name wt-harness-l4 --probes L4-P02 L4-P03 L4-P04 L4-P05 L4-P06 L4-P07 L4-P08 L4-P09 L4-P11 L4-ISO-01 --output-json /tmp/layer4-report.json
+  ```
+- **Probe runner prerequisites by layer:**
+  - **L1 / L3:** `python3 -m tests.probes.run_probes layer1` / `layer3` — isolated ephemeral localhost processes and temporary simulation state (no Docker required).
+  - **L2:** `python3 -m tests.security.layer2_input_trust --output-json /tmp/layer2_probes.json` — scripted LLM double (does not prove real-LLM prompt-injection resistance).
+  - **L4:** requires the running Docker/OpenShell `watchtower` stack, active Gateway, TLS Sidecar, and designated Harness sandbox.
+  - **`L5-ISO-01`:** runs in its own separate Compose project (`compose.l5-iso.yaml`, project `watchtower-l5-iso`), **not** the regular `watchtower` stack. Only L1 is actively disabled; L2/L3 are absent from the minimal topology and L4 is absent externally.
+  - **`L5-XL3-01`:** `python3 -m unittest tests.probes.test_l5_xl3_01` — in-process test with test-only patched `RESTART_PATH_ENABLED = True` and stubbed Gateway (does not prove production restart execution).
+  - **`WP8-A4f` relay probe:** do **not** rerun `--submit-relay-probe` during ordinary verification; use default read-only mode of `./infra/scripts/verify_wp8_a4f.sh`.
+
 - **Functional connectivity vs. independent security probes:** `L4-P01` and `L4-P12` confirm legitimate end-to-end HTTPS + per-hop identity routing; `L4-P02`–`L4-P09`, `L4-P11`, and `L4-ISO-01` use raw Python `socket` / `urllib` probes executed via `/usr/local/bin/python3.13 -P` inside actual OpenShell sandboxes (never `HttpPolicyClient`) and correlate OpenShell Supervisor OCSF logs with destination service log deltas. Missing logs fail closed as `BLOCKED` (never silent `PASS`).
 - **Probe matrix:**
   - `L4-P01`: Authorized Harness → TLS Sidecar → Policy → MCP → Backend + zero provider credentials.
@@ -198,7 +241,7 @@ Entry point: `python3 -m tests.security.layer4_network` (`tests/security/layer4_
 
 ## I. Verified Platform & Network Portability Notes
 
-- **Verified environment:** Ubuntu on WSL2, Docker Desktop (`Docker Engine 29.9.3`, `linux/amd64`), `Docker Compose v5.7.0`, `OpenShell 0.1.12`.
+- **Verified environment (December 20, 2026 — recorded validation versions, not mandatory exact versions for every evaluator):** Ubuntu 22.04 on WSL2, Docker Desktop for Windows (`Docker Engine 29.10.2`, `linux/amd64`), `Docker Compose 5.8.1`, `OpenShell 0.1.12`, `compute_driver = "docker"`, Docker socket `/var/run/docker.sock`. Podman was **not** used for the verified Watchtower run, and Podman compatibility is not claimed.
 - **Docker Desktop VM vs. WSL2 host vs. native Linux:** On Docker Desktop/WSL2, `openshell-supervisor` runs with `network_mode: host` inside the Docker Desktop Linux VM (reaching `wt_policy_ingress` via bridge `172.28.10.1` even when `internal: true`), whereas the WSL2 Ubuntu shell sits in a separate network namespace without a route to `172.28.10.0/24`. On native Linux Docker, the host root network namespace shares the bridge interface directly. **WSL2 host-shell unreachability and Docker `internal: true` are defense-in-depth topology properties, NOT portable substitutes for OpenShell Layer 4 egress enforcement.**
 
 ---
@@ -221,11 +264,18 @@ Entry point: `python3 -m tests.security.layer4_network` (`tests/security/layer4_
 
 ## K. Known Operational Limitations & Residual Risks
 
-1. **`OPENSHELL_DATA` default:** `compose.yaml` defaults `OPENSHELL_DATA` to `/tmp/openshell-biu-lab` for shared-lab `.env.example` compatibility. Reusing a shared host directory can collide with prior starter-lab Gateway state; fresh deployments should set a Watchtower-specific `OPENSHELL_DATA` path (e.g., `/tmp/openshell-watchtower`).
+1. **OpenShell persistent storage (migrated to named volume):** `compose.yaml` previously used an `OPENSHELL_DATA` host bind mount defaulting to `/tmp/openshell-biu-lab`, which caused a WSL2 vs. Docker Desktop VM path mismatch on restarts. Both `openshell-init` and `openshell-gateway` now mount the Compose named volume `openshell-data` at `/var/lib/openshell` (physical Docker volume `watchtower_openshell-data` under project `watchtower`). `.env.example` no longer defines `OPENSHELL_DATA`.
+   - **Nginx bind-mount file permissions (unprivileged UID `101`):** `infra/egress/policy-tls-nginx.conf` and `infra/egress/audit-tls-nginx.conf` are bind-mounted into unprivileged Nginx containers running as UID `101` and therefore require world-read permission (`0644`). Certificate directories (`infra/egress/certs/` and `infra/egress/audit-certs/`) remain mode `0700`. On a fresh checkout, if permissions are stricter, run:
+     ```bash
+     chmod 0644 infra/egress/policy-tls-nginx.conf infra/egress/audit-tls-nginx.conf
+     ```
+     *(Do not recursively `chmod` `infra/egress/` or alter `certs/` / `audit-certs/`. Local host-filesystem permission changes are not tracked in Git.)*
 2. **Non-atomic TLS rotation:** `watchtower-policy-tls-init` uses `rm -f` + `cp` in `policy-tls-certs`; rotate during a controlled maintenance window and recreate both `watchtower-policy-tls` and the `watchtower-harness` sandbox.
-3. **`L4-ISO-01` cleanup diagnostics:** The `finally:` teardown block in `tests/security/layer4_network/runner.py` attempts all removals unconditionally but does not yet surface unexpected non-zero cleanup return codes as warnings.
-4. **Live LLM proxy (future work):** `TF_API_KEY` is excluded from the Harness sandbox; live Token Factory execution requires a separately designed external LLM proxy outside the sandbox boundary.
-5. **Remaining Watchtower work packages:** WP8-A4 producer Audit client integration (Policy ACK #1 / ACK #2, Approval periodic outbox replay, Gateway/Backend Audit emission, Harness relay endpoint), Wave 2 Human Approval & `restart_service` preconditions, and final submission packaging (WP13) remain outstanding. *(The synthetic Layer 2 isolated probe suite is now implemented and recorded for `L2-P01`–`L2-P09` and `L2-XL3-01` in `TRACE.md` and `tests/security/layer2_input_trust/evidence/layer2_probe_suite.json`; these scripted-LLM probes do not establish real-LLM prompt-injection resistance.)*
+3. **`L4-ISO-01` diagnostics & cleanup:** On startup failure, `tests/security/layer4_network/runner.py` now captures `docker logs --tail 50`, redacts complete and unterminated multiline PEM blocks plus per-line secrets, and preserves bounded head/tail traceback evidence before teardown. The `finally:` block attempts all removals unconditionally and still does not surface unexpected non-zero cleanup return codes as warnings.
+4. **Live LLM proxy (deferred):** `TF_API_KEY` is excluded from the Harness sandbox; live Token Factory execution requires a separately designed external LLM proxy outside the sandbox boundary.
+5. **Best-effort Audit producer delivery & remaining scope:** Producer-to-Audit emission has documented best-effort boundaries (no guarantee every producer event is durably recorded). `restart_service` (`RESTART_PATH_ENABLED = False`) and a completed Human Approval → Restart workflow are excluded/deferred from this Read-only MVP. *(The synthetic Layer 2 isolated probe suite is implemented and recorded for `L2-P01`–`L2-P09` and `L2-XL3-01` in `TRACE.md` and `tests/security/layer2_input_trust/evidence/layer2_probe_suite.json`; these scripted-LLM probes do not establish real-LLM prompt-injection resistance.)*
+
+- **Backend source-file permissions:** `Dockerfile.backend-dev` copies `watchtower/` into the image, whose services run as non-root UID 10001 (`app`). Tracked files recorded as Git mode `100644` must remain locally readable (normally mode `0644`); local mode `0600` caused Python `PermissionError` during the 2026-12-20 runtime recovery. See the corresponding incident in `TRACE.md`.
 
 ---
 

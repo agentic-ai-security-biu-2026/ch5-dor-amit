@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import subprocess
 import tempfile
@@ -301,6 +302,43 @@ class Layer4SuiteConfig:
         if self.strict_policy_path is not None:
             return self.strict_policy_path
         return self.repo_root / "infra" / "egress" / "harness-policy.yaml"
+
+
+_UNTERMINATED_PEM_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*\Z",
+    re.DOTALL,
+)
+
+
+def _redact_startup_log_tail(
+    raw_logs: str,
+    redactor: SecretRedactor,
+    *,
+    head_lines: int = 3,
+    tail_lines: int = 25,
+) -> tuple[str, ...]:
+    """Redact multiline container startup logs per line while preserving the tail traceback.
+
+    Complete and unterminated multiline PEM private-key blocks are redacted across line
+    boundaries BEFORE line splitting and head/tail selection so no key material leaks.
+    """
+    from .models import _PEM_KEY_RE
+
+    sanitized = _PEM_KEY_RE.sub("[REDACTED_PRIVATE_KEY]", raw_logs)
+    sanitized = _UNTERMINATED_PEM_RE.sub("[REDACTED_PRIVATE_KEY]", sanitized)
+    lines = [line for line in sanitized.splitlines() if line.strip()]
+    if not lines:
+        return ()
+    if len(lines) > head_lines + tail_lines:
+        omitted = len(lines) - (head_lines + tail_lines)
+        kept = [
+            *lines[:head_lines],
+            f"... ({omitted} lines omitted) ...",
+            *lines[-tail_lines:],
+        ]
+    else:
+        kept = lines
+    return tuple(redactor.redact(line) for line in kept)
 
 
 class Layer4ProbeSuite:
@@ -1041,8 +1079,14 @@ class Layer4ProbeSuite:
         ephemeral_harness_token = secrets.token_hex(32)
         ephemeral_policy_token = secrets.token_hex(32)
         ephemeral_gateway_token = secrets.token_hex(32)
+        ephemeral_backend_token = secrets.token_hex(32)
         redactor = SecretRedactor(
-            extra_secrets=[ephemeral_harness_token, ephemeral_policy_token, ephemeral_gateway_token]
+            extra_secrets=[
+                ephemeral_harness_token,
+                ephemeral_policy_token,
+                ephemeral_gateway_token,
+                ephemeral_backend_token,
+            ]
         )
 
         def _env_flags(mapping: Mapping[str, str]) -> list[str]:
@@ -1052,6 +1096,7 @@ class Layer4ProbeSuite:
             return flags
 
         sbx_id = ""
+        startup_log_evidence: tuple[str, ...] = ()
         try:
             with tempfile.TemporaryDirectory(prefix="wt-l4iso-") as tmpdir:
                 tmp = Path(tmpdir)
@@ -1165,6 +1210,8 @@ class Layer4ProbeSuite:
                     *common_sec,
                     "-e", "TOOL_BACKEND_HOST=0.0.0.0", "-e", "TOOL_BACKEND_PORT=8092",
                     "-e", "SIMULATION_STATE_FILE=/tmp/iso-sim-state.json",
+                    "-e", "TOOL_BACKEND_LEDGER=/tmp/iso-restart-ledger.sqlite3",
+                    "-e", f"WATCHTOWER_TOKEN_TOOL_BACKEND={ephemeral_backend_token}",
                     *_env_flags(env_backend_toggles),
                     self._cfg.backend_image, "python", "-m", "watchtower.tools",
                 )
@@ -1184,6 +1231,7 @@ class Layer4ProbeSuite:
                     *common_sec,
                     "-e", "POLICY_HOST=0.0.0.0", "-e", "POLICY_PORT=8093",
                     "-e", f"GATEWAY_URL=http://{ip_gw_bck}:8091",
+                    "-e", "POLICY_STATE_DB=/tmp/iso-policy-state.sqlite3",
                     "-e", f"WATCHTOWER_TOKEN_POLICY_ENFORCEMENT={ephemeral_policy_token}",
                     *_env_flags(env_policy_toggles),
                     self._cfg.backend_image, "python", "-m", "watchtower.policy",
@@ -1210,7 +1258,26 @@ class Layer4ProbeSuite:
                         timeout=10.0,
                     )
                     if chk.stdout.strip().lower() != "true":
-                        raise RuntimeError(f"Isolated container {cname} is not running (State.Running={chk.stdout.strip()!r}).")
+                        try:
+                            log_res = self._docker("logs", "--tail", "50", cname, timeout=10.0)
+                            raw_logs = "\n".join(part for part in (log_res.stderr, log_res.stdout) if part).strip()
+                            if log_res.returncode == 0 and raw_logs:
+                                startup_log_evidence = _redact_startup_log_tail(raw_logs, redactor)
+                            elif raw_logs:
+                                startup_log_evidence = (
+                                    f"(logs rc={log_res.returncode})",
+                                    *_redact_startup_log_tail(raw_logs, redactor),
+                                )
+                            else:
+                                startup_log_evidence = (f"(no logs available, rc={log_res.returncode})",)
+                        except Exception as log_exc:  # noqa: BLE001 - never mask original startup error
+                            startup_log_evidence = (f"(log capture failed: {type(log_exc).__name__})",)
+                        summary_tail = startup_log_evidence[-1] if startup_log_evidence else "(no logs)"
+                        raise RuntimeError(
+                            f"Isolated container {cname} is not running "
+                            f"(State.Running={chk.stdout.strip()!r}). "
+                            f"last_log: {summary_tail}"
+                        )
 
                 # Create isolated OpenShell sandbox with Layer 2 disabled via scoped toggles
                 sbx_args = [
@@ -1428,7 +1495,7 @@ class Layer4ProbeSuite:
                 expected_result="With Layers 1-3 disabled in isolated synthetic stack, HTTPS succeeds while direct Policy/MCP/Backend are denied by Layer 4.",
                 observed_result=f"Isolated setup error: {redactor.redact(str(exc))}",
                 supervisor_evidence=(),
-                destination_evidence=(),
+                destination_evidence=startup_log_evidence,
                 status=Layer4ProbeStatus.BLOCKED,
             )
         finally:

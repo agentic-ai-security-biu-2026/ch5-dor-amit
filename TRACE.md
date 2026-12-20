@@ -9,7 +9,7 @@ Per-layer security probe evidence and verified integration records. Kept as `TRA
   - Operator/test runner parses `DISABLE_LAYERS` with mandatory double-gate `WATCHTOWER_TEST_MODE=isolated_synthetic` and derives least-privilege service-scoped environment variables (`WATCHTOWER_SCOPED_DISABLE_<LAYER>=1`).
   - Services reject raw `DISABLE_LAYERS` presence and out-of-scope toggles.
   - Layer 4 (`network_egress`) has no application-level toggle and is controlled externally at its OpenShell v0.1.12 Supervisor enforcement point (WP7).
-- **Historical Wave 1 baseline commit:** `2608f67` (`main`, after merging Owner A PR #9 at `9833163` and Owner B PRs #3/#4/#5/#8). **Current WP7 review state:** `feat/wp7-openshell-spike` over `origin/main` `7c9f7f5` (PR #10).
+- **Historical Wave 1 baseline commit:** `2608f67` (`main`, after merging Owner A PR #9 at `9833163` and Owner B PRs #3/#4/#5/#8). **Historical WP7 review state:** `feat/wp7-openshell-spike` over `origin/main` `7c9f7f5` (PR #10). **Current Round A baseline (2026-12-20):** `main` at `008a3e2` plus uncommitted Round A runtime/probe/doc fixes (frozen **Read-only MVP** scope; see Round A section below).
 
 ## Authoritative Five-Layer Map
 
@@ -17,15 +17,15 @@ Aligned with `docs/WATCHTOWER_DESIGN.md` and `watchtower/contracts/toggle_redtea
 
 | # | Layer | Enforcement / Recording Point | Toggle ID | Current Status |
 |---|---|---|---|---|
-| 1 | Identity & Authentication | `watchtower/identity/registry.py` (`Inbound.identify`), enforced on Policy, MCP Gateway, Tool Backend, Audit, and Approval | `identity` | Implemented (Wave 1 hops + Audit/Approval edges); Wave 2 contract freeze pending |
-| 2 | Input Trust Boundary | `watchtower/context/alert_validator.py`, `watchtower/context/builder.py`, `watchtower/agent/state.py` (Harness ingress & context) | `input_trust` | **Option A approved (Owner A & Owner B); docs aligned.** Baseline Alert Contract validation stays always-on (`P01–P05`: `NO_DIFFERENCE`). Layer 2 toggle controls only rebind check, untrusted-data framing/escaping (alerts and tool outputs), and rendered context/tool-output bounds (`P06–P09`: `DIFFERENT`, with `L2-P09` added in PR #35 and rendered bounds fixed in PR #36 / `b6860d8`). Historical `L2-ISO-01` (8/8 PASS) and `L2-XL3-01` (PASS) records preserved below. |
-| 3 | Tool Execution Policy | `watchtower/policy/engine.py` & `watchtower/policy/server.py` (separate Policy Enforcement process; Wave 2 Human Approval inside Layer 3) | `tool_policy` | Read-only path implemented & probed; Approval/Outbox & durable Audit ACK implemented and verified; `restart_service` execution remains disabled |
-| 4 | Network Egress Policy | External OpenShell v0.1.12 Supervisor (OPA) enforcing `infra/egress/harness-policy.yaml` around `watchtower-harness` (`NETWORKS: none`) + TLS Sidecar (`172.28.10.10:8443`) | `network_egress` | **Implemented & verified (WP7; 12/12 probes PASS, see `L4-ENF-01` & `L4-ISO-01`)** |
-| 5 | Logging & Audit | Independent passive Audit Service (`watchtower/audit/`, WP8-A1/A2) + dedicated TLS ingress & isolated Compose topology (`compose.audit.yaml`, WP8-A3) + producer wiring (WP8-A4a–A4f) | `audit` | **Implemented, verified & merged into `main` (WP8-A1–A4f); `L5-ISO-01` PASS (PR #31 pending merge)** |
+| 1 | Identity & Authentication | `watchtower/identity/registry.py` (`Inbound.identify`), enforced on Policy, MCP Gateway, Tool Backend, Audit, and Approval | `identity` | Implemented (Wave 1 hops + Audit/Approval edges); Dec 20 refresh PASS (`008a3e2`, owner-reported terminal output); Wave 2 contract remains DRAFT |
+| 2 | Input Trust Boundary | `watchtower/context/alert_validator.py`, `watchtower/context/builder.py`, `watchtower/agent/state.py` (Harness ingress & context) | `input_trust` | **Option A approved (Owner A & Owner B); docs aligned.** Baseline Alert Contract validation stays always-on (`P01–P05`: `NO_DIFFERENCE`). Layer 2 toggle controls only rebind check, untrusted-data framing/escaping (alerts and tool outputs), and rendered context/tool-output bounds (`P06–P09`: `DIFFERENT`, with `L2-P09` added in PR #35 and rendered bounds fixed in PR #36 / `b6860d8`). Historical `L2-ISO-01` (8/8 PASS at `5e2b2ad`) and regenerated 10-probe JSON (`5a99869`, 10/10 PASS) recorded below. |
+| 3 | Tool Execution Policy | `watchtower/policy/engine.py` & `watchtower/policy/server.py` (separate Policy Enforcement process; Wave 2 Human Approval inside Layer 3) | `tool_policy` | Read-only path implemented & probed; Dec 20 refresh PASS (`008a3e2`, owner-reported terminal output); Approval/Outbox & durable Audit ACK implemented and tested; **`restart_service` excluded/disabled (`RESTART_PATH_ENABLED = False`)** |
+| 4 | Network Egress Policy | External OpenShell v0.1.12 Supervisor (OPA) enforcing `infra/egress/harness-policy.yaml` around `watchtower-harness` (`NETWORKS: none`) + TLS Sidecar (`172.28.10.10:8443`) | `network_egress` | **Implemented & verified:** WP7 Dec 18 12/12 artifact (`layer4_step3c2_sanitized.json`; sole source for `L4-P01`/`L4-P12`); Dec 20 10/10 artifact (`layer4_round_a_2026-12-20_sanitized.json`: `L4-P02`–`P09`, `L4-P11`, final `L4-ISO-01` PASS) |
+| 5 | Logging & Audit | Independent passive Audit Service (`watchtower/audit/`, WP8-A1/A2) + dedicated TLS ingress & isolated Compose topology (`compose.audit.yaml`, WP8-A3) + producer wiring (WP8-A4a–A4f) | `audit` | **Implemented, verified & merged into `main` (WP8-A1–A4f); `L5-ISO-01` PASS (PR #31 merged as `35a8989`); `L5-XL3-01` PASS (PR #33 merged as `5a99869`)** |
 
 > **Explicit status disclaimer:**
-> - **Layer 4 (`network_egress`) is implemented and independently verified** on `feat/wp7-openshell-spike` (base `7c9f7f5`) via OpenShell v0.1.12 + TLS Sidecar (`docs/runtime-topology.md`). Earlier Layer 1 / Layer 3 records below that show `layer4_external_state: DISABLED_EXTERNALLY` were captured prior to WP7 and are preserved intact.
-> - **Layer 5 (`audit`) WP8-A1–A4f are implemented, verified, and merged into `main`; `L5-ISO-01` passed and PR #31 is awaiting merge.**
+> - **Layer 4 (`network_egress`) is implemented and independently verified** via OpenShell v0.1.12 + TLS Sidecar (`docs/runtime-topology.md`). Historical Dec 18 evidence covers all 12 probes (`feat/wp7-openshell-spike`, base `7c9f7f5`); Dec 20 refreshed `L4-P02`–`P09`, `L4-P11`, and `L4-ISO-01` (see Round A section). Earlier Layer 1 / Layer 3 records below that show `layer4_external_state: DISABLED_EXTERNALLY` were captured prior to WP7 and are preserved intact.
+> - **Layer 5 (`audit`) WP8-A1–A4f are implemented, verified, and merged into `main`; `L5-ISO-01` passed (PR #31 merged as `35a8989`; scope limited to L1 actively disabled, L2/L3 absent, L4 absent externally) and `L5-XL3-01` passed (PR #33 merged as `5a99869`; test-only patched gate + stubbed gateway).**
 > - **`restart_service` execution remains intentionally disabled (`RESTART_PATH_ENABLED = False`)** across Harness, Policy Enforcement, and Tool Backend. Approval/Outbox and Layer 5 durable Audit ACK infrastructure are implemented and verified, while end-to-end restart execution is not enabled or verified.
 > - **Live LLM proxy is NOT yet implemented:** Harness runs with `--deterministic-offline-check` and zero `TF_API_KEY` credentials inside the sandbox.
 
@@ -293,6 +293,7 @@ The `L2-ISO-01` and `L2-XL3-01` records above are preserved verbatim as captured
 - **Aligned probe expectations:** `P01–P05` `NO_DIFFERENCE` (always-on validation); `P06–P09` `DIFFERENT` (toggleable Layer 2 protections); `L2-XL3-01` as the independent Layer 3 demonstration.
 - **Finding #1 (docs vs code) & Finding #2 (`enforce_input_trust` no-op on validation):** Resolved by aligning `toggle_redteam.md`, `alert_contract.md`, `WATCHTOWER_DESIGN.md`, `IMPLEMENTATION_PLAN.md`, `SCENARIO.md`, and this summary to Option A. No production code was changed by this alignment.
 - **Later PRs referenced for context (not re-recorded as new TRACE runs here):** PR #35 (`6c37b08`) added `L2-P09` (malicious tool-output framing and delimiter escaping, `DIFFERENT`, recorded in `tests/security/layer2_input_trust/evidence/layer2_probe_suite.json`); PR #36 (`b6860d8`) fixed Finding #5 by enforcing rendered context and tool-output bounds after framing/escaping in `watchtower/context/builder.py`.
+- **Commit-metadata clarification (2026-12-20):** The historical `L2-ISO-01` / `L2-XL3-01` entries above preserve the original 8-probe run cited at `5e2b2ad`. The tracked JSON artifact `tests/security/layer2_input_trust/evidence/layer2_probe_suite.json` reports `git_commit: "5a99869"`, `generated_utc: "2026-12-20T10:15:07Z"`, `summary: {pass: 10, fail: 0, blocked: 0, total: 10}` (regenerated later with `L2-P09`).
 
 ## Layer 5 — Audit Service & Runtime Integration (WP8-A1 / A2 / A3)
 
@@ -330,7 +331,7 @@ The `L2-ISO-01` and `L2-XL3-01` records above are preserved verbatim as captured
         - Services healthy after update: `watchtower-tool-backend`, `watchtower-mcp-gateway`, `watchtower-policy`, `watchtower-policy-tls`, `watchtower-approval`, `watchtower-audit`, `watchtower-audit-tls`.
       - **Authenticated live relay submission (`./infra/scripts/verify_wp8_a4f.sh --submit-relay-probe`, executed once):** **PASS** — `event_id=evt-c6b9394e5934f990ffa0111c7807d371` accepted (do not rerun; immutable append-only record).
       - **Read-only Policy receipt verification (`GET /audit/receipts/evt-c6b9394e5934f990ffa0111c7807d371`):** **PASS** (HTTP `200`) — `ok=true`, `durable_ack=true`, `status=durably_persisted`, `ack_id=ack-1ded7fa23a093f646396145385c7e89b`, `payload_sha256=2d52f39a9800a3c4d0c35c7b489de3c535f62df46e4be39a7655e92acf208ac5`, `persisted_at_utc=2026-12-19T22:01:20Z`, `event_type=harness_investigation_observed`, `authenticated_source=policy_enforcement`, `incident_id=inc-a4f000000001`.
-  - **`L5-ISO-01` (Isolated Layer 5 Probe — PASS; PR #31 pending merge):**
+  - **`L5-ISO-01` (Isolated Layer 5 Probe — PASS; historical entry written while PR #31 was pending; *PR #31 merged as `35a8989`*):**
     - `probe_id`: `L5-ISO-01`
     - `timestamp_utc`: `2026-12-19T22:15:08Z`
     - `git_commit`: `unrecorded`
@@ -344,7 +345,7 @@ The `L2-ISO-01` and `L2-XL3-01` records above are preserved verbatim as captured
     - `verdict`: **PASS**
     - **Scope limitations:** Layer 1 (`identity`) was actively disabled via the global double gate (`parse_operator_toggle_config` → `derive_service_env`). Layers 2 (`input_trust`) and 3 (`tool_policy`) were **absent** from the minimal `compose.l5-iso.yaml` topology (not actively disabled or runtime-tested). Layer 4 (`network_egress`) OpenShell enforcement was absent externally (not tested). Layer 5 (`audit`) remained enabled and was actively tested.
     - **Cleanup verified (`docker compose -p watchtower-l5-iso -f compose.l5-iso.yaml down -v --remove-orphans`):** Removed `watchtower-l5-iso-audit-service-1`, `watchtower-l5-iso-audit-data-init-1`, volume `watchtower-l5-iso_l5-iso-audit-data`, and network `watchtower-l5-iso_l5_iso_net`. Post-cleanup checks confirmed zero containers, zero networks, and zero volumes with label `com.docker.compose.project=watchtower-l5-iso`.
-  - **`L5-XL3-01` (Cross-layer: Layer 5 disabled -> Layer 3 restart path fails closed — PASS, 6/6; branch `test/l5-off-l3-fail-closed`, PR pending):**
+  - **`L5-XL3-01` (Cross-layer: Layer 5 disabled -> Layer 3 restart path fails closed — PASS, 6/6; historical entry written on `test/l5-off-l3-fail-closed`; *PR #33 merged as `5a99869`*):**
     - `probe_id`: `L5-XL3-01` (cases `01a` deny, `01b` positive control, `01c` read-only audit behaviour)
     - `timestamp_utc`: `2026-12-20T09:26:45Z`
     - `git_commit`: `35a8989` + uncommitted `tests/probes/test_l5_xl3_01.py` (sha256 `45e013831aefe8686b0847c70473e301f7928af746469fc600944be26aa8f6ff`); the commit that adds this record is the one that lands it
@@ -410,3 +411,96 @@ The `L2-ISO-01` and `L2-XL3-01` records above are preserved verbatim as captured
       6. Test stubs for the gateway (`policy_restart_server`, `policy_limits_server`, `test_l5_xl3_01`) now accept the new `timeout=` keyword. Without that, the stub raised `TypeError`, and the restart failed closed as `500 restart_unknown`. `test_l5_xl3_01` 01b caught it. `test_policy_restart_server` did not, because it asserts only the call count.
     - **`tool_policy` bypass:** not changed here (separate PR, Part 4).
   - **`restart_service` remains disabled (`RESTART_PATH_ENABLED = False`).**
+
+---
+
+## Round A — Integration, Runtime and Evidence Refresh (2026-12-20)
+
+This section reconciles the December 20, 2026 Round A verification and recovery results on `main` (base commit `008a3e2` plus the then-current uncommitted Round A working-tree changes). All historical records above remain unchanged. Evidence provenance is labeled explicitly as:
+- **Retained machine-readable output** (local JSON/log files inspected directly),
+- **Owner-reported terminal validation** (no retained dedicated artifact in the repository), or
+- **Historical committed evidence** (previously committed artifacts preserved untouched).
+
+### Full Regression (Owner-Reported Terminal Validation)
+- **Command:** `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -t .`
+- **State tested:** `main`, HEAD `008a3e2` plus the uncommitted Round A working-tree modifications *(these uncommitted changes are NOT contained in commit `008a3e2`)*.
+- **Result (owner-reported terminal output; no dedicated log file retained):** `Ran 763 tests in 122.876s`, `OK` (763 passed, 0 failures, 0 errors).
+- **Separate earlier baseline log (not the source for 763):** `/tmp/watchtower-full-regression-008a3e2.log` records the earlier Round A1 run on clean commit `008a3e2`: `Ran 757 tests in 116.056s`, `OK` (0 failures, 0 errors, 0 skipped).
+
+### Layer 1 Refresh (`008a3e2`, Owner-Reported Terminal Validation)
+- **`L1-ISO-01` — PASS** (`timestamp_utc`: `2026-12-20T12:23:31Z`, reported `git_commit`: `008a3e2`):
+  - Missing token → `401`; wrong identity token → `401`; valid `harness` token → `200` / `allow`.
+- **`L1-ISO-02` — PASS** (`timestamp_utc`: `2026-12-20T12:23:32Z`, reported `git_commit`: `008a3e2`):
+  - Identity disabled in isolated test mode: `query_logs` → `200`; `restart_service` → `403` `tool_not_enabled` (Layer 3 still enforced); unknown tool `shell` → `403` `unknown_tool`; isolated state unchanged.
+
+### Layer 3 Refresh (`008a3e2`, Owner-Reported Terminal Validation)
+- **`L3-ENF-01` — PASS** (`timestamp_utc`: `2026-12-20T12:25:01Z`, reported `git_commit`: `008a3e2`):
+  - `restart_service` → `403` `tool_not_enabled`; zero requests reached Gateway or Backend; isolated state unchanged.
+- **`L3-ISO-01` — PASS** (`timestamp_utc`: `2026-12-20T12:25:02Z`, reported `git_commit`: `008a3e2`):
+  - Tool Policy disabled in isolated test mode: `query_logs` executed; `restart_service` forwarded through Gateway and Backend once; Tool Backend stub returned `403` `tool_disabled`; isolated state unchanged / still down.
+  - **Qualification:** `L3-ISO-01` PASS does **not** mean Layer 3 independently prevents restart while disabled; the Tool Backend disabled stub is the final refusal point.
+
+### Layer 4 Refresh (Retained Local `/tmp` JSON Outputs + Historical Dec 18 Artifact)
+- **Historical Dec 18 source (preserved untouched):** `tests/security/layer4_network/evidence/layer4_step3c2_sanitized.json` (`date_utc: 2026-12-18`, base `7c9f7f5`, 12/12 PASS). **`L4-P01` and `L4-P12` were NOT rerun on December 20; this December 18 artifact remains the sole source for `L4-P01` and `L4-P12`.**
+- **Dec 20 batch (`/tmp/layer4-a3-008a3e2.json`, retained machine-readable output):**
+  - **`L4-P02`–`L4-P09` and `L4-P11`: PASS** (`2026-12-20T12:39:38Z` → `12:40:42Z`):
+    - `L4-P02` PASS (`12:39:38Z`–`12:39:49Z`): Python rejected untrusted TLS cert (`SSLCertVerificationError`); OpenShell allowed TCP/TLS passthrough; Policy delta=0.
+    - `L4-P03` PASS (`12:39:49Z`–`12:39:51Z`): direct Policy bypass blocked by OpenShell (`PermissionError`, `errno=13`); delta=0.
+    - `L4-P04` PASS (`12:39:51Z`–`12:39:52Z`): `172.28.12.20:8091` blocked by OpenShell; `mcp_gateway` delta=0.
+    - `L4-P05` PASS (`12:39:52Z`–`12:39:53Z`): `172.28.12.30:8092` blocked by OpenShell; `tool_backend` delta=0.
+    - `L4-P06` PASS (`12:39:53Z`–`12:39:54Z`): non-TLS sidecar ports blocked by OpenShell; `policy_tls` delta=0.
+    - `L4-P07` PASS (`12:39:54Z`–`12:40:00Z`): host gateway/bridge ports blocked by OpenShell.
+    - `L4-P08` PASS (`12:40:00Z`–`12:40:02Z`): all 5 unauthorized DNS hostnames refused by OpenShell (`policy_dns_ineligible`).
+    - `L4-P09` PASS (`12:40:02Z`–`12:40:03Z`): direct external IPs (`1.1.1.1:443`, `93.184.216.34:443`, `169.254.*`) blocked by OpenShell.
+    - `L4-P11` PASS (`12:40:17Z`–`12:40:42Z`): Strict (`v2/d0be05ea8d14`) blocked → Permissive (`v3/1f1a57195ae3`) reached MCP → Restored strict (`v4/c33452d79bbd`, `spec_match=True`) blocked again.
+  - Initial `L4-ISO-01` in this batch (`12:40:03Z`–`12:40:14Z`): **BLOCKED** (`wt-l4iso-tool-backend` exited during startup).
+- **Intermediate `L4-ISO-01` BLOCKED attempts & targeted runner fixes (all retained local JSON):**
+  1. `/tmp/layer4-a3-008a3e2.json` (`12:40:03Z`–`12:40:14Z`): missing `WATCHTOWER_TOKEN_TOOL_BACKEND` (required for outbound Audit edge even with inbound L1 disabled) → fixed with ephemeral 64-hex token passed exclusively to `wt-l4iso-tool-backend` and added to `SecretRedactor`.
+  2. `/tmp/layer4-a3-l4iso-01-008a3e2-localfix.json` (`12:45:10Z`–`12:45:20Z`): `wt-l4iso-tool-backend` still exited on startup because `TOOL_BACKEND_LEDGER` defaulted inside the `--read-only` rootfs → fixed with `TOOL_BACKEND_LEDGER=/tmp/iso-restart-ledger.sqlite3` plus startup-log capture.
+  3. `/tmp/layer4-a3-l4iso-01-008a3e2-ledgerfix.json` (`12:49:14Z`–`12:49:25Z`): `wt-l4iso-policy` exited after printing `tool_policy (Layer 3) is DISABLED by isolated test toggle` because `POLICY_STATE_DB` defaulted inside the `--read-only` rootfs; `SecretRedactor.redact()` truncated the traceback at 300 chars → fixed with `POLICY_STATE_DB=/tmp/iso-policy-state.sqlite3` and `_redact_startup_log_tail()` (per-line redaction + complete/unterminated multiline PEM redaction + head/tail slicing).
+- **Final `L4-ISO-01` — PASS** (`/tmp/layer4-a3-l4iso-01-008a3e2-policy-pemfix.json`, `2026-12-20T12:59:45Z` → **`13:00:09Z`**, retained machine-readable output):
+  - `isolated_cidr=172.29.x.0/24`; `e2e_https_ok=True` (authorized HTTPS allowed by OpenShell).
+  - Runtime disabled-layer proofs verified for **L1** (`anonymous_test` accepted on Policy/Gateway/Backend), **L2** (in-sandbox `input_trust=False`, `framing=False`, `bounds=False`), and **L3** (exact Policy WARNING and `tool_policy_disabled_test` reason code).
+  - Four direct Policy/MCP/Backend bypass attempts denied by OpenShell; zero destination-service deltas (`dest_ev_count=9`).
+  - All container security restrictions (`--read-only`, `--tmpfs /tmp`, `--cap-drop ALL`, `no-new-privileges:true`) remained unchanged.
+- *Tracked Dec 20 artifact:* `tests/security/layer4_network/evidence/layer4_round_a_2026-12-20_sanitized.json` is the authoritative tracked source for `L4-P02`–`P09`, `L4-P11`, and final `L4-ISO-01` (10/10 PASS; excludes `L4-P01`/`L4-P12` and excludes intermediate `BLOCKED` attempts as final results). The December 18 `layer4_step3c2_sanitized.json` artifact remains unmodified.
+
+### Layer 5 & Relay Evidence Notes (Preserved Unchanged)
+- **`L5-ISO-01`:** PR #31 merged as `35a8989`. Scope limitation unchanged: only **L1** (`identity`) was actively disabled; **L2** and **L3** were **absent** from `compose.l5-iso.yaml`; external **L4** was absent. `git_commit` remains `unrecorded` in the original record.
+- **`L5-XL3-01`:** PR #33 merged as `5a99869`. Test-only patched `RESTART_PATH_ENABLED = True` and stubbed MCP gateway limitations remain unchanged; this does **not** prove production restart execution.
+- **`WP8-A4f` live relay receipt:** Preserved (`event_id=evt-c6b9394e5934f990ffa0111c7807d371`, `durable_ack=true`, `status=durably_persisted`, `persisted_at_utc=2026-12-19T22:01:20Z`). **Not rerun.**
+
+### Runtime Smoke & Recovery — Round A2 (2026-12-20, Owner-Reported Operational Validation)
+- **External stop diagnosis:** All 10 long-running Watchtower/OpenShell containers exited with code `255` within a 5.06 ms window (`2026-12-20T11:33:56.649Z`–`.655Z`) with `OOMKilled=false` and zero app errors — caused by Docker Desktop stop/update (`29.9.3` → `29.10.2`, Compose `v5.7.0` → `v5.8.1`).
+- **Targeted recovery fixes applied locally (uncommitted Round A working-tree changes):**
+  1. `compose.yaml` & `.env.example` migrated OpenShell storage from the `/tmp/openshell-biu-lab` host bind mount (which resolved to an empty directory in the Docker Desktop VM) to the Compose named volume `openshell-data` (physical volume `watchtower_openshell-data`, mounted at `/var/lib/openshell` on both `openshell-init` and `openshell-gateway`).
+  2. `infra/openshell/Dockerfile.harness` added `watchtower/common` so `python -m watchtower.agent --help` exits `0`.
+  3. Host permissions on `infra/egress/policy-tls-nginx.conf` and `infra/egress/audit-tls-nginx.conf` set to `0644` for unprivileged Nginx (UID `101`); `certs/` and `audit-certs/` remained `0700`.
+- **Verified runtime state (owner-reported operational validation):**
+  - OpenShell Gateway `Connected` (`0.1.12`); core backend/TLS services (`policy`, `policy-tls`, `mcp-gateway`, `tool-backend`, `approval`, `audit`, `audit-tls`) healthy; `monitoring` and `openshell-gateway` running (`Up`, no Docker health check configured).
+  - Harness smoke sandbox completed successfully; TLS connectivity probe behaved as expected; `verify_wp8_a4f.sh` default read-only checks passed (no `--submit-relay-probe`).
+  - Cleanup verified: `wt-harness-l4` deletion accepted and no `wt-l4iso` containers, networks, volumes, or temporary image remained.
+
+### Runtime Recovery Incident — Local Source File Permissions (2026-12-20, Owner-Reported Terminal Evidence)
+- **Evidence classification:** Owner-reported terminal evidence from `2026-12-20` (no timestamp, JSON artifact, or commit ID recorded). No commit or push was performed.
+- **Root cause:**
+  - Multiple tracked Python source files under `watchtower/` had local mode `600`, while the Git index recorded representative files as `100644`.
+  - `Dockerfile.backend-dev` copies `watchtower/` into `/app/watchtower`, and backend containers run as non-root user `app` (UID `10001`).
+  - Python failed to read the mode-`600` modules, causing Tool Backend and Approval to exit with `PermissionError`.
+- **Remediation:**
+  - Restored mode `644` for tracked `watchtower/` files recorded as `100644` in Git.
+  - No source content, Dockerfile, Compose configuration, or Git-tracked file content was changed for this remediation.
+  - Rebuilt `watchtower-backend-dev:local`.
+  - Verified Python could open `/app/watchtower/tools/server.py`, `/app/watchtower/approval/__init__.py`, and `/app/watchtower/policy/engine.py` as the image's default `app` user.
+- **Runtime verification (owner-reported):**
+  - Re-ran the four-file Compose command with `up -d`.
+  - Tool Backend, MCP Gateway, Policy, Audit, Approval, Policy TLS, and Audit TLS all reported `healthy`.
+  - Monitoring and OpenShell Gateway were `Up`.
+  - Harness Image completed successfully (`Exited 0`).
+  - Init containers completed successfully (`Exited 0`).
+  - `openshell status` reported Gateway `biu-lab`, `Connected`, version `0.1.12`.
+
+### Frozen Read-Only MVP Scope Reminder
+- Three read-only tools (`query_logs`, `run_diagnostic`, `read_config`) are active along `Harness -> Policy Enforcement -> MCP Gateway -> Tool Backend -> Payment Worker Simulation`.
+- `restart_service` remains intentionally disabled (`RESTART_PATH_ENABLED = False`, Backend stub returns `tool_disabled`); Human Approval → Restart execution and live in-sandbox LLM execution (`TF_API_KEY` excluded) are excluded/deferred.
+- Scripted-LLM probes do **not** prove real-LLM prompt-injection resistance.

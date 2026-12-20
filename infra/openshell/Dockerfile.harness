@@ -4,8 +4,8 @@
 # - Digest-pinned official Python 3.13.18-slim-trixie multi-arch OCI index.
 # - Copies ONLY the public Policy Root CA certificate (never private keys) into the
 #   system trust store while preserving normal public CA roots.
-# - Installs ONLY the four packages required by the Harness CLI (agent, context,
-#   contracts, llm) directly into /usr/local/lib/python3.13/site-packages/watchtower
+# - Installs ONLY the five packages required by the Harness CLI (agent, common,
+#   context, contracts, llm) directly into /usr/local/lib/python3.13/site-packages/watchtower
 #   owned by root:root (0:0, non-writable by UID 1000), so module resolution works
 #   inside OpenShell without relying on scrubbed ENV variables like PYTHONPATH.
 # - /sandbox WORKDIR remains owned and writable by non-root UID 1000:1000.
@@ -29,6 +29,7 @@ RUN update-ca-certificates \
 # Copy only the minimal Harness import graph, owned by root:root and read-only.
 COPY --chown=0:0 watchtower/__init__.py /usr/local/lib/python3.13/site-packages/watchtower/__init__.py
 COPY --chown=0:0 watchtower/agent /usr/local/lib/python3.13/site-packages/watchtower/agent
+COPY --chown=0:0 watchtower/common /usr/local/lib/python3.13/site-packages/watchtower/common
 COPY --chown=0:0 watchtower/context /usr/local/lib/python3.13/site-packages/watchtower/context
 COPY --chown=0:0 watchtower/contracts /usr/local/lib/python3.13/site-packages/watchtower/contracts
 COPY --chown=0:0 watchtower/llm /usr/local/lib/python3.13/site-packages/watchtower/llm

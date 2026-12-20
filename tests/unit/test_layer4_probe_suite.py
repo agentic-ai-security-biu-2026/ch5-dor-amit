@@ -581,6 +581,311 @@ class TestRemediationCoverage(unittest.TestCase):
         self.assertEqual(len(res.supervisor_evidence), 1)
         self.assertEqual(len(res.destination_evidence), 3)
 
+    def test_l4_iso_01_supplies_redacted_backend_token_exclusively_to_tool_backend(self) -> None:
+        import re
+
+        captured_commands: list[list[str]] = []
+        backend_token_seen: list[str] = []
+
+        class _FakeIsoRunner:
+            def run(self, args: Sequence[str], *, timeout: float = 60.0, env: Mapping[str, str] | None = None) -> CommandResult:
+                cmd = list(args)
+                captured_commands.append(cmd)
+                joined = " ".join(cmd)
+                if "gen_policy_tls_certs.sh" in joined:
+                    cert_dir = Path(cmd[-1])
+                    cert_dir.mkdir(parents=True, exist_ok=True)
+                    (cert_dir / "policy-ca.crt").write_text("dummy-ca\n", encoding="utf-8")
+                    (cert_dir / "policy-tls.crt").write_text("dummy-crt\n", encoding="utf-8")
+                    (cert_dir / "policy-tls.key").write_text("dummy-key\n", encoding="utf-8")
+                    return CommandResult(0, "", "")
+                if "wt-l4iso-tool-backend" in cmd and "run" in cmd:
+                    for item in cmd:
+                        if item.startswith("WATCHTOWER_TOKEN_TOOL_BACKEND="):
+                            backend_token_seen.append(item.split("=", 1)[1])
+                    # Simulate a startup failure echoing the token to verify SecretRedactor masks it
+                    echoed = backend_token_seen[0] if backend_token_seen else ""
+                    return CommandResult(1, "", f"startup error echoing {echoed}")
+                return CommandResult(0, "", "")
+
+        repo_root = Path(__file__).resolve().parents[2]
+        suite = Layer4ProbeSuite(Layer4SuiteConfig(repo_root=repo_root), cmd=_FakeIsoRunner())
+        res = suite.run_probe_10_l4_iso_01()
+
+        self.assertEqual(res.status, Layer4ProbeStatus.BLOCKED)
+        self.assertEqual(len(backend_token_seen), 1)
+        token = backend_token_seen[0]
+        self.assertRegex(token, r"^[0-9a-f]{64}$")
+
+        # Confirm identity-disabled scoped toggles and writable ledger path remain set on isolated Tool Backend
+        be_cmd = next(
+            c for c in captured_commands if "run" in c and "wt-l4iso-tool-backend" in c
+        )
+        self.assertIn("WATCHTOWER_SCOPED_DISABLE_IDENTITY=1", be_cmd)
+        self.assertIn("WATCHTOWER_TEST_MODE=isolated_synthetic", be_cmd)
+        ledger_args = [arg for arg in be_cmd if arg.startswith("TOOL_BACKEND_LEDGER=")]
+        self.assertEqual(ledger_args, ["TOOL_BACKEND_LEDGER=/tmp/iso-restart-ledger.sqlite3"])
+
+        # Token and ledger path must not be passed to any other command or container
+        for cmd in captured_commands:
+            if cmd is not be_cmd:
+                self.assertFalse(
+                    any(
+                        token in arg
+                        or arg.startswith("WATCHTOWER_TOKEN_TOOL_BACKEND=")
+                        or arg.startswith("TOOL_BACKEND_LEDGER=")
+                        for arg in cmd
+                    ),
+                    f"unexpected backend token or ledger leakage in command: {cmd[:6]}",
+                )
+
+        # Token must never appear unredacted in emitted probe result or diagnostics
+        serialized = json.dumps(res.to_dict())
+        self.assertNotIn(token, serialized)
+        self.assertIn("REDACTED", serialized)
+
+    def test_l4_iso_01_redacts_startup_logs_when_container_exits(self) -> None:
+        captured_token: list[str] = []
+        captured_log_cmds: list[list[str]] = []
+
+        class _FakeExitingBackendRunner:
+            def run(self, args: Sequence[str], *, timeout: float = 60.0, env: Mapping[str, str] | None = None) -> CommandResult:
+                cmd = list(args)
+                joined = " ".join(cmd)
+                if "gen_policy_tls_certs.sh" in joined:
+                    cert_dir = Path(cmd[-1])
+                    cert_dir.mkdir(parents=True, exist_ok=True)
+                    (cert_dir / "policy-ca.crt").write_text("dummy-ca\n", encoding="utf-8")
+                    (cert_dir / "policy-tls.crt").write_text("dummy-crt\n", encoding="utf-8")
+                    (cert_dir / "policy-tls.key").write_text("dummy-key\n", encoding="utf-8")
+                    return CommandResult(0, "", "")
+                if "wt-l4iso-tool-backend" in cmd and "run" in cmd:
+                    for item in cmd:
+                        if item.startswith("WATCHTOWER_TOKEN_TOOL_BACKEND="):
+                            captured_token.append(item.split("=", 1)[1])
+                    return CommandResult(0, "cid-be\n", "")
+                if "inspect" in cmd and "wt-l4iso-tool-backend" in cmd:
+                    return CommandResult(0, "false\n", "")
+                if "inspect" in cmd:
+                    return CommandResult(0, "true\n", "")
+                if "logs" in cmd and "wt-l4iso-tool-backend" in cmd:
+                    captured_log_cmds.append(cmd)
+                    tok = captured_token[0] if captured_token else ""
+                    return CommandResult(0, "", f"OSError: Read-only file system token={tok}")
+                return CommandResult(0, "", "")
+
+        repo_root = Path(__file__).resolve().parents[2]
+        suite = Layer4ProbeSuite(Layer4SuiteConfig(repo_root=repo_root), cmd=_FakeExitingBackendRunner())
+        res = suite.run_probe_10_l4_iso_01()
+
+        self.assertEqual(res.status, Layer4ProbeStatus.BLOCKED)
+        self.assertEqual(len(captured_token), 1)
+        self.assertEqual(len(captured_log_cmds), 1)
+        self.assertIn("--tail", captured_log_cmds[0])
+        self.assertIn("50", captured_log_cmds[0])
+        serialized = json.dumps(res.to_dict())
+        self.assertIn("Read-only file system", serialized)
+        self.assertIn("REDACTED", serialized)
+        self.assertNotIn(captured_token[0], serialized)
+
+    def test_l4_iso_01_log_capture_failure_does_not_mask_startup_error(self) -> None:
+        class _FakeLogFailureRunner:
+            def run(self, args: Sequence[str], *, timeout: float = 60.0, env: Mapping[str, str] | None = None) -> CommandResult:
+                cmd = list(args)
+                joined = " ".join(cmd)
+                if "gen_policy_tls_certs.sh" in joined:
+                    cert_dir = Path(cmd[-1])
+                    cert_dir.mkdir(parents=True, exist_ok=True)
+                    (cert_dir / "policy-ca.crt").write_text("dummy-ca\n", encoding="utf-8")
+                    (cert_dir / "policy-tls.crt").write_text("dummy-crt\n", encoding="utf-8")
+                    (cert_dir / "policy-tls.key").write_text("dummy-key\n", encoding="utf-8")
+                    return CommandResult(0, "", "")
+                if "inspect" in cmd and "wt-l4iso-tool-backend" in cmd:
+                    return CommandResult(0, "false\n", "")
+                if "inspect" in cmd:
+                    return CommandResult(0, "true\n", "")
+                if "logs" in cmd and "wt-l4iso-tool-backend" in cmd:
+                    raise OSError("docker logs unavailable")
+                return CommandResult(0, "", "")
+
+        repo_root = Path(__file__).resolve().parents[2]
+        suite = Layer4ProbeSuite(Layer4SuiteConfig(repo_root=repo_root), cmd=_FakeLogFailureRunner())
+        res = suite.run_probe_10_l4_iso_01()
+
+        self.assertEqual(res.status, Layer4ProbeStatus.BLOCKED)
+        serialized = json.dumps(res.to_dict())
+        self.assertIn("wt-l4iso-tool-backend is not running", serialized)
+        self.assertIn("State.Running='false'", serialized)
+        self.assertIn("log capture failed: OSError", serialized)
+
+    def test_l4_iso_01_policy_state_db_and_security_flags_isolated(self) -> None:
+        captured_commands: list[list[str]] = []
+
+        class _FakePolicyCaptureRunner:
+            def run(self, args: Sequence[str], *, timeout: float = 60.0, env: Mapping[str, str] | None = None) -> CommandResult:
+                cmd = list(args)
+                captured_commands.append(cmd)
+                joined = " ".join(cmd)
+                if "gen_policy_tls_certs.sh" in joined:
+                    cert_dir = Path(cmd[-1])
+                    cert_dir.mkdir(parents=True, exist_ok=True)
+                    (cert_dir / "policy-ca.crt").write_text("dummy-ca\n", encoding="utf-8")
+                    (cert_dir / "policy-tls.crt").write_text("dummy-crt\n", encoding="utf-8")
+                    (cert_dir / "policy-tls.key").write_text("dummy-key\n", encoding="utf-8")
+                    return CommandResult(0, "", "")
+                if "inspect" in cmd:
+                    return CommandResult(0, "true\n", "")
+                if "sandbox" in cmd and "create" in cmd:
+                    # Stop cleanly after all 4 container run commands have been captured
+                    return CommandResult(1, "", "simulated sandbox stop")
+                return CommandResult(0, "", "")
+
+        repo_root = Path(__file__).resolve().parents[2]
+        suite = Layer4ProbeSuite(Layer4SuiteConfig(repo_root=repo_root), cmd=_FakePolicyCaptureRunner())
+        suite.run_probe_10_l4_iso_01()
+
+        pol_cmd = next(c for c in captured_commands if "run" in c and "wt-l4iso-policy" in c)
+        be_cmd = next(c for c in captured_commands if "run" in c and "wt-l4iso-tool-backend" in c)
+        gw_cmd = next(c for c in captured_commands if "run" in c and "wt-l4iso-mcp-gateway" in c)
+        tls_cmd = next(c for c in captured_commands if "run" in c and "wt-l4iso-policy-tls" in c)
+
+        # Policy receives exactly one writable /tmp state DB path
+        state_db_args = [arg for arg in pol_cmd if arg.startswith("POLICY_STATE_DB=")]
+        self.assertEqual(state_db_args, ["POLICY_STATE_DB=/tmp/iso-policy-state.sqlite3"])
+
+        # POLICY_STATE_DB must not be passed to any other container
+        for cmd in captured_commands:
+            if cmd is not pol_cmd:
+                self.assertFalse(
+                    any(arg.startswith("POLICY_STATE_DB=") for arg in cmd),
+                    f"unexpected POLICY_STATE_DB leakage in command: {cmd[:6]}",
+                )
+
+        # Tool Backend ledger remains preserved and isolated
+        self.assertEqual(
+            [arg for arg in be_cmd if arg.startswith("TOOL_BACKEND_LEDGER=")],
+            ["TOOL_BACKEND_LEDGER=/tmp/iso-restart-ledger.sqlite3"],
+        )
+
+        # All four isolated containers preserve read-only + tmpfs + cap-drop ALL + no-new-privileges
+        for cmd in (be_cmd, gw_cmd, pol_cmd, tls_cmd):
+            self.assertIn("--read-only", cmd)
+            self.assertIn("--tmpfs", cmd)
+            self.assertIn("--cap-drop", cmd)
+            self.assertIn("ALL", cmd)
+            self.assertIn("no-new-privileges:true", cmd)
+
+    def test_l4_iso_01_preserves_redacted_multiline_traceback_tail(self) -> None:
+        from tests.security.layer4_network.models import MAX_EVIDENCE_LINE_CHARS, SecretRedactor
+
+        captured_policy_token: list[str] = []
+
+        class _FakePolicyTracebackRunner:
+            def run(self, args: Sequence[str], *, timeout: float = 60.0, env: Mapping[str, str] | None = None) -> CommandResult:
+                cmd = list(args)
+                joined = " ".join(cmd)
+                if "gen_policy_tls_certs.sh" in joined:
+                    cert_dir = Path(cmd[-1])
+                    cert_dir.mkdir(parents=True, exist_ok=True)
+                    (cert_dir / "policy-ca.crt").write_text("dummy-ca\n", encoding="utf-8")
+                    (cert_dir / "policy-tls.crt").write_text("dummy-crt\n", encoding="utf-8")
+                    (cert_dir / "policy-tls.key").write_text("dummy-key\n", encoding="utf-8")
+                    return CommandResult(0, "", "")
+                if "wt-l4iso-policy" in cmd and "run" in cmd:
+                    for item in cmd:
+                        if item.startswith("WATCHTOWER_TOKEN_POLICY_ENFORCEMENT="):
+                            captured_policy_token.append(item.split("=", 1)[1])
+                    return CommandResult(0, "cid-pol\n", "")
+                if "inspect" in cmd and "wt-l4iso-policy" in cmd:
+                    return CommandResult(0, "false\n", "")
+                if "inspect" in cmd:
+                    return CommandResult(0, "true\n", "")
+                if "logs" in cmd and "wt-l4iso-policy" in cmd:
+                    tok = captured_policy_token[0] if captured_policy_token else ""
+                    tb_lines = [
+                        "policy: WARNING tool_policy (Layer 3) is DISABLED by isolated test toggle",
+                        "Traceback (most recent call last):",
+                        *[
+                            f'  File "/app/watchtower/policy/mod_{i}.py", line {100 + i}, in init_step_{i} token={tok}'
+                            for i in range(35)
+                        ],
+                        f"OSError: [Errno 30] Read-only file system: '/app/watchtower/policy/runtime' secret={tok}",
+                    ]
+                    return CommandResult(0, "", "\n".join(tb_lines))
+                return CommandResult(0, "", "")
+
+        repo_root = Path(__file__).resolve().parents[2]
+        suite = Layer4ProbeSuite(Layer4SuiteConfig(repo_root=repo_root), cmd=_FakePolicyTracebackRunner())
+        res = suite.run_probe_10_l4_iso_01()
+
+        self.assertEqual(res.status, Layer4ProbeStatus.BLOCKED)
+        self.assertEqual(len(captured_policy_token), 1)
+        tok = captured_policy_token[0]
+        serialized = json.dumps(res.to_dict())
+
+        # Final exception type & message preserved in both observed_result and destination_evidence
+        self.assertIn("OSError: [Errno 30] Read-only file system", serialized)
+        self.assertIn("policy: WARNING tool_policy (Layer 3) is DISABLED by isolated test toggle", serialized)
+        self.assertTrue(any("lines omitted" in line for line in res.destination_evidence))
+        self.assertIn("REDACTED", serialized)
+        self.assertNotIn(tok, serialized)
+
+        # Global SecretRedactor.redact() behavior remains unchanged (300-char limit)
+        long_line = "x" * (MAX_EVIDENCE_LINE_CHARS + 50)
+        redacted_long = SecretRedactor().redact(long_line)
+        self.assertEqual(len(redacted_long), MAX_EVIDENCE_LINE_CHARS)
+        self.assertTrue(redacted_long.endswith("..."))
+
+    def test_l4_iso_01_redacts_multiline_and_unterminated_pem_blocks_in_startup_logs(self) -> None:
+        from tests.security.layer4_network.models import SecretRedactor
+        from tests.security.layer4_network.runner import _redact_startup_log_tail
+
+        synth_line_1 = "MIIEpAIBAAKCAQEAsyntheticNotHexPartOneZZ"
+        synth_line_2 = "QwerTyUiOpAsDfGhJkLzXcVbNmSyntheticPartTwo"
+        synth_unterminated = "UnterminatedSyntheticPrivateKeyBodyNotHex99"
+        bearer_val = "SuperSecretBearerValue987654"
+
+        complete_pem_logs = "\n".join(
+            [
+                "policy: WARNING tool_policy (Layer 3) is DISABLED by isolated test toggle",
+                f"Authorization: Bearer {bearer_val}",
+                "-----BEGIN RSA PRIVATE KEY-----",
+                synth_line_1,
+                synth_line_2,
+                "-----END RSA PRIVATE KEY-----",
+                *[f"  File 'mod_{i}.py', line {i}, in step_{i}" for i in range(30)],
+                "OSError: [Errno 30] Read-only file system: '/app/watchtower/policy/runtime'",
+            ]
+        )
+        redacted_lines = _redact_startup_log_tail(complete_pem_logs, SecretRedactor())
+        joined = "\n".join(redacted_lines)
+        self.assertIn("[REDACTED_PRIVATE_KEY]", joined)
+        self.assertIn("OSError: [Errno 30] Read-only file system", joined)
+        self.assertTrue(any("lines omitted" in line for line in redacted_lines))
+        self.assertNotIn("BEGIN RSA PRIVATE KEY", joined)
+        self.assertNotIn("END RSA PRIVATE KEY", joined)
+        self.assertNotIn(synth_line_1, joined)
+        self.assertNotIn(synth_line_2, joined)
+        self.assertNotIn(bearer_val, joined)
+        self.assertIn("Authorization: [REDACTED]", joined)
+
+        # Unterminated PEM block must be redacted from BEGIN through end of available logs
+        unterminated_logs = "\n".join(
+            [
+                "startup line ok",
+                "-----BEGIN EC PRIVATE KEY-----",
+                synth_unterminated,
+                "trailing line after unterminated begin",
+            ]
+        )
+        unterm_lines = _redact_startup_log_tail(unterminated_logs, SecretRedactor())
+        unterm_joined = "\n".join(unterm_lines)
+        self.assertIn("startup line ok", unterm_joined)
+        self.assertIn("[REDACTED_PRIVATE_KEY]", unterm_joined)
+        self.assertNotIn("BEGIN EC PRIVATE KEY", unterm_joined)
+        self.assertNotIn(synth_unterminated, unterm_joined)
+        self.assertNotIn("trailing line after unterminated begin", unterm_joined)
+
 
 if __name__ == "__main__":
     unittest.main()
