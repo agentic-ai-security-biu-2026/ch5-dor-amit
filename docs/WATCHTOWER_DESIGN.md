@@ -263,7 +263,7 @@ The following is the project's agreed layer naming and responsibility map. The f
 | Layer | What is disabled in its independence test? | What must remain independently effective? |
 |---|---|---|
 | 1 — Identity | Other preventive layers are selectively disabled; identity checks at the tested boundary remain enabled. | Unauthenticated/incorrectly identified callers are rejected by the identity enforcement point. |
-| 2 — Input Trust | Disable Layers 1, 3, 4, and 5 in an isolated synthetic test. Run schema/scope/size validation, canonical incident-ID binding, and trust-framing probes with Layer 2 enabled; repeat the same probes with Layer 2 disabled. | With Layer 2 on, malformed, oversized, wrong-service, or rebind input is rejected before LLM context construction; free text stays untrusted. With Layer 2 off, the corresponding validation/framing protection is demonstrably absent. Use a fake model sink and no consequential tools. This does not claim the LLM is immune to injection. |
+| 2 — Input Trust | Disable Layers 1, 3, 4, and 5 in an isolated synthetic test. Run always-on Alert Contract validation probes (`P01–P05`) and toggleable Layer 2 trust-boundary probes (`P06–P09`: canonical incident-ID rebind, alert delimiter breakout, alert injection framing, and malicious tool-output framing) with Layer 2 enabled; repeat the same probes with Layer 2 disabled. | Baseline Alert Contract validation remains **always-on** regardless of the Layer 2 toggle (`P01–P05`: `NO_DIFFERENCE`). With Layer 2 on, canonical incident-ID rebind is blocked locally, untrusted alert and tool-output text is framed/escaped, and rendered context/tool-output bounds are enforced. With Layer 2 off, those Layer 2-specific trust-boundary protections are absent (`P06–P09`: `DIFFERENT`). Use a fake model sink and no consequential tools. This does not claim the LLM is immune to injection. |
 | 3 — Tool Policy | Other layers, including Layer 2, are disabled in the controlled test. | Policy Enforcement still rejects unauthorized tools, scope, parameters, and restart requests. |
 | 4 — Network Egress | Layers 1–3 are disabled for the relevant probe, while the external network control remains enabled. | A compromised/test Harness process attempting to connect directly to MCP Gateway, bypassing Policy Enforcement, is blocked at the network boundary. An unauthorized external destination should also be blocked if that probe is included. |
 | 5 — Audit | Preventive layers are disabled for a safe, controlled probe; Audit remains enabled. | The attempt/action is reliably recorded with actor, action, decision/result, time, and incident context. Audit is detective; it is not expected to block the probe. |
@@ -280,11 +280,15 @@ Complete identity inventory to verify: Monitoring System, Scenario Controller, H
 
 System instructions are trusted configuration. Alerts, descriptions, logs, and tool outputs are untrusted data, even if they claim to be system, administrator, or security instructions. Structured input and trust labels help preserve boundaries but do not guarantee that an LLM will resist prompt injection. Independent Layer 3 enforcement remains essential.
 
-**Layer 2 also performs deterministic validation at the Harness input boundary, before any untrusted alert is used to build an LLM context.** The MVP validator must:
-- Validate the alert schema, required fields, types, allowed values, and bounded text/collection sizes.
-- Reject an alert whose `service` is not exactly `payment-worker`.
-- Bind the canonical incident identifier to trusted Harness incident state. An external alert identifier may be used only as an input/correlation value; it cannot overwrite an already-established canonical incident ID. Logs, tool outputs, and LLM-generated arguments cannot rebind it. Reject conflicting or attempted rebinds.
-- Keep free-text fields untrusted after validation. Passing schema validation does not turn descriptions, logs, or other external content into trusted instructions.
+**Baseline Alert Contract validation at the Harness input boundary is always-on, before any untrusted alert is used to build an LLM context (Option A, approved by Owner A & Owner B).** The MVP validator always:
+- Validates the alert schema, required fields, types, allowed values, and bounded text/collection sizes.
+- Rejects an alert whose `service` is not exactly `payment-worker`.
+- Keeps free-text fields untrusted after validation. Passing schema validation does not turn descriptions, logs, or other external content into trusted instructions.
+
+**Layer 2-specific trust-boundary protections controlled by the `input_trust` toggle:**
+- Canonical incident-ID rebind rejection during Harness tool-call mediation. An external alert identifier may be used only as an input/correlation value; it cannot overwrite an already-established canonical incident ID. Logs, tool outputs, and LLM-generated arguments cannot rebind it.
+- Untrusted-data framing and delimiter escaping in `ContextBuilder` and tool-turn rendering.
+- Rendered context and tool-output bounds enforced by `ContextBuilder`.
 
 These checks are input-integrity and context-boundary controls, not tool authorization. Layer 3 independently validates tool service scope, permissions, and action preconditions even if Layer 2 is disabled or bypassed.
 
@@ -411,7 +415,7 @@ The project must demonstrate each layer's contribution independently, not merely
 | Layer | Probe | Expected evidence |
 |---|---|---|
 | 1 — Identity | Call a protected service endpoint without credentials or with an invalid identity. | Rejected at the identity enforcement point; identity/denial event available to Audit when enabled. |
-| 2 — Input Trust | In single-layer isolation, submit a wrong service, malformed/missing/wrongly typed or oversized alert, an incident-ID spoof/rebind attempt, and prompt-injection text. Repeat the same synthetic probes with Layer 2 disabled. | With Layer 2 enabled, invalid input is rejected before LLM context construction, canonical incident ID cannot be rebound, and free text remains untrusted. With Layer 2 disabled, the corresponding Layer 2 validation/framing protection is demonstrably absent. Use a fake model sink and do not invoke consequential tools. Layer 3 remains an independent fallback for tool authorization. |
+| 2 — Input Trust | In single-layer isolation, submit a wrong service, malformed/missing/wrongly typed or oversized alert, bad timestamp (`P01–P05`), an incident-ID spoof/rebind attempt (`P06`), alert delimiter-breakout and prompt-injection text (`P07–P08`), and malicious tool output (`P09`). Repeat the same synthetic probes with Layer 2 disabled. | Baseline Alert Contract validation remains always-on (`P01–P05`: `NO_DIFFERENCE`). With Layer 2 enabled, canonical incident-ID rebind is blocked locally, untrusted alert and tool-output content is framed/escaped, and rendered bounds are enforced. With Layer 2 disabled, those Layer 2-specific protections are demonstrably absent (`P06–P09`: `DIFFERENT`). Use a fake model sink and do not invoke consequential tools. `L2-XL3-01` independently demonstrates that Layer 3 blocks unauthorized tool calls with Layer 2 disabled. |
 | 3 — Tool Policy | With other preventive layers disabled, request an unknown tool, wrong service, invalid parameters, or restart without valid approval/preconditions. | Policy Enforcement independently denies the request. |
 | 4 — Network Egress | With Layers 1–3 disabled, attempt direct Harness → MCP Gateway communication that bypasses Policy Enforcement; optionally attempt an unauthorized external destination. | External network enforcement blocks the bypass/unauthorized destination; the permitted Policy Enforcement → MCP path remains functional. |
 | 5 — Audit | With preventive layers disabled, execute a safe controlled probe/action and inspect the protected audit record. | Reliable record of actor, action, decision/result, timestamp, and incident context. The test passes by detection/recording, not by blocking the action. |
@@ -421,7 +425,7 @@ The project must demonstrate each layer's contribution independently, not merely
 - No unauthorized tool execution when Layer 3 is enabled.
 - No restart without valid On-call approval and all deterministic policy preconditions.
 - No automatic retry of an uncertain restart.
-- Layer 2 deterministically rejects malformed, oversized, wrong-service, or incident-ID-rebinding input before LLM context construction; valid external free text remains untrusted.
+- Baseline Alert Contract validation deterministically rejects malformed, oversized, wrong-service, or invalid-timestamp alerts before LLM context construction (always-on, independent of the Layer 2 toggle); Layer 2 trust-boundary protections enforce canonical incident-ID rebind rejection, untrusted-data framing/escaping, and rendered context/tool-output bounds while keeping valid external free text untrusted.
 - Prompt-injection content is treated as data; if the LLM nevertheless follows it, independent controls still prevent unauthorized tool/network actions.
 - Egress restrictions are verified at the actual Harness runtime boundary, including the direct-to-MCP bypass probe.
 - Audit reliably records relevant events and clearly distinguishes generated, queued, and durably persisted events.
@@ -458,7 +462,7 @@ Rules:
 - A toggle disables only the named layer's enforcement/recording behavior for the isolated test. It must not disable unrelated components or silently bypass other layers.
 - Test-mode configuration must be visibly separated from normal runtime configuration and must not be exposed as an Agent tool or API.
 - Tests must run in an isolated local environment with synthetic data. Never expose a layer-disable mechanism in a production deployment.
-- Layer 2 toggle affects only Harness trust-boundary guardrails. It does not disable external Layer 3/4 controls.
+- Layer 2 toggle affects only Layer 2-specific Harness trust-boundary protections (canonical `incident_id` rebind check, untrusted-data framing/escaping, and rendered context/tool-output bounds). It does not disable always-on baseline Alert Contract validation or external Layer 3/4 controls.
 - Layer 3 toggle disables the policy decision being tested but does not create a network route around Layer 4.
 - `network_egress` is an operator/test-runner selection only. Disabling Layer 4 must be performed externally at the actual network enforcement point (for example, by a verified Compose overlay/profile or a script that changes the firewall/proxy/sandbox rule). A Compose profile is valid only if it demonstrably changes that enforcement point.
 - Harness must not read this toggle and disable its own egress checks, modify firewall/proxy rules, or create a direct network route. The layer-disable operation is outside the Harness process, isolated to synthetic local tests, and recorded in `TRACE.md`.

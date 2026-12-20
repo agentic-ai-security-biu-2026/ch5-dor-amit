@@ -277,7 +277,7 @@ Rules to implement:
 - Unknown identifiers or malformed configuration cause an explicit configuration/startup error; they must not silently change enforcement.
 - A toggle disables only the named layer's enforcement/recording behavior in an isolated test. It must not disable unrelated components or silently create a bypass.
 - Test mode must be visibly separated from normal runtime configuration and restricted to local synthetic-data tests. Never expose layer-disable controls in a shared or real environment.
-- Layer 2 toggle affects Harness trust-boundary guardrails, not external Layer 3/4 controls.
+- Layer 2 toggle affects only Layer 2-specific Harness trust-boundary protections (canonical `incident_id` rebind check, untrusted-data framing/escaping, and rendered context/tool-output bounds). It does not disable always-on baseline Alert Contract validation or external Layer 3/4 controls.
 - Layer 3 toggle disables the policy decision being tested but does not create a network route around Layer 4.
 - `network_egress` is a declarative test selection, not an instruction for Harness to change its own network permissions. The operator/test runner must apply or remove the external enforcement rule using the actual firewall/proxy/sandbox control (for example, a verified Compose overlay or script). A Compose profile is sufficient only if it demonstrably changes that external enforcement point.
 - Harness must not read `DISABLE_LAYERS=network_egress` and disable a local check or create a direct network route. The Layer 4 disable action is performed outside the Harness process and recorded in `TRACE.md`.
@@ -395,7 +395,7 @@ Implement the five layers in parallel where ownership and contracts allow. Secur
 - Build structured context with source/trust labels and provenance.
 - Preserve raw evidence separately from LLM interpretation.
 - Handle prompt-injection strings as data; do not treat heuristic filtering as the primary security boundary.
-- Test wrong service, malformed/oversized alerts, missing or wrongly typed fields, incident-ID spoof/rebind attempts, and malicious alert/log/tool-output content. Repeat the deterministic probes with Layer 2 disabled in an isolated synthetic test and record the difference; do not invoke consequential tools during this comparison.
+- Test wrong service, malformed/oversized alerts, missing or wrongly typed fields, bad timestamps (`P01–P05`), incident-ID spoof/rebind attempts (`P06`), and malicious alert/log/tool-output content (`P07–P09`). Repeat with Layer 2 disabled in an isolated synthetic test and record the results: under Option A (approved by Owner A & Owner B), baseline Alert Contract validation remains always-on (`P01–P05`: `NO_DIFFERENCE`), while Layer 2-specific protections (rebind check, framing/escaping, and rendered bounds) are toggled (`P06–P09`: `DIFFERENT`). Use `L2-XL3-01` as the independent Layer 3 demonstration. Do not invoke consequential tools during this comparison.
 - If the LLM nevertheless follows malicious content, Layer 3 and Layer 4 must independently constrain resulting actions.
 
 #### Layer 3 – Tool Execution Policy
@@ -608,7 +608,7 @@ Exit criteria:
 - **Partial:**
   - WP4 / A3 LLM Adapter & Token Factory (`watchtower/llm/` offline implementation & unit tests done; live Token Factory execution inside OpenShell awaits an approved external LLM proxy keeping `TF_API_KEY` outside the sandbox).
   - WP6 / Layer 1 Identity (Policy/Gateway/Backend/Harness tokens implemented and probed via `L1-ISO-01`/`L1-ISO-02`; Wave 2 `identity_contract.md` freeze and Audit/Approval edges pending).
-  - Layer 2 Input Trust (ingress validation, canonical `incident_id`, and framing implemented & unit/E2E-tested; formal isolated Layer 2 & disable-one probes pending).
+  - Layer 2 Input Trust (always-on baseline Alert Contract validation plus toggleable canonical `incident_id` rebind check, untrusted-data framing/escaping, and rendered context/tool-output bounds; Option A approved by Owner A & Owner B; `L2-ISO-01` and `L2-XL3-01` recorded in `TRACE.md`).
   - WP5 / Layer 3 Tool Policy (read-only path implemented and probed via `L3-ENF-01`/`L3-ISO-01`; Wave 2 Human Approval, deterministic restart preconditions, and Audit ACK integration pending; `restart_service` remains blocked).
 - **Not started / Remaining work:**
   - **WP8 / Layer 5 Audit Service & Durable ACK** (Owner A, reviewed by B): Wave 2 Audit Event/ACK contract, `watchtower/audit/`, protected durable storage, producer/ACK integration, detective probe.
