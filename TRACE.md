@@ -263,7 +263,7 @@ Full-suite run on `29da218`: `python -m unittest discover -s tests -t .` → Ran
   2. Redaction before audit submission is not implemented (see README Limitations).
   3. Unit and in-process only; no Docker runtime and no Layer 4 involvement.
   4. Not counted among the five layers; no toggle, so "layer off" is not applicable.
-- **Run history:** the same command's first WSL invocation at `9e17c14` exited with code 2 while `OK` was printed. At least five later invocations exited 0, including three recorded runs. The cause was not identified and it did not reproduce, so it is not recorded as a flake. Its log is kept outside the repository.
+- **Run history:** one invocation exited 2 while printing `OK`; not reproduced in 5+ reruns; cause unknown. Its log is kept outside the repository.
 
 #### `L7-UNIT-01` — rate limit and gateway circuit breaker, unit and loopback integration (PASS, 26/26)
 
@@ -284,7 +284,7 @@ Full-suite run on `29da218`: `python -m unittest discover -s tests -t .` → Ran
   2. State is in memory per Policy process; it resets on restart and is not shared between instances.
   3. Availability controls, not authorization. A call under the rate limit is still authorized (or denied) by Layers 1–3 on its own merits.
   4. Not counted among the five layers; no toggle.
-  5. Run history: the same as `L6-UNIT-01`. One earlier invocation exited with code 2 while `OK` was printed. Later invocations exited 0 (at least five). Not reproduced; not recorded as a flake.
+  5. Run history: one invocation exited 2 while printing `OK`; not reproduced in 5+ reruns; cause unknown.
 
 ## Layer 2 — Input Trust Boundary (`input_trust`) — Owner A
 
