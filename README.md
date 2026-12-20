@@ -4,9 +4,16 @@ Watchtower is a security-layered, **read-only** AI incident-triage MVP built for
 
 ## Team and Demo
 
-- **Team name / team slug:** `[TODO: confirm team name and slug]`
-- **Team members and roles:** `[TODO: add confirmed roster]`
-- **Demo recording / slides:** `[TODO: add final demo URL]`
+- **Challenge:** Challenge #5 — *Seven Layers Deep*
+- **Team name / team slug:** doramit
+- **Team members:**
+  - Tal Amitay (talamitay21)
+  - Asaf Fogel (AsafFogel)
+  - onr21builds
+  - Radx29
+  - dor-darmon
+  - amithomri123@gmail.com <!-- TODO: swap in GitHub username if available -->
+- **Demo:** [TODO: demo link: slides or ≤5–7 min recording, viewable without login]
 
 ## What the MVP Does
 
@@ -31,6 +38,8 @@ Watchtower is a security-layered, **read-only** AI incident-triage MVP built for
 | **L5** | Logging & Audit (`audit`) | Independent `watchtower/audit/` + `compose.audit.yaml` | Passive recording service with durable storage, idempotent replay, conflict detection, and read-only receipt lookup. Producer-to-Audit emission has documented best-effort boundaries. |
 
 No single layer is claimed to independently block every threat. See [SCENARIO.md](SCENARIO.md) for the threat model and layer-by-layer rationale.
+
+Beyond the five independent layers, two bonus controls are implemented and tested but not counted as layers: Layer 6, output redaction (`watchtower/common/redaction.py`), and Layer 7, per-identity rate limiting + gateway circuit breaker (`watchtower/policy/limits.py`). See [TRACE.md](TRACE.md).
 
 ## Scenarios
 
@@ -95,7 +104,18 @@ Key verified requirements:
   ```bash
   PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -t .
   ```
-  On the December 20, 2026 working tree (`main` at `008a3e2` plus uncommitted Round A changes — **not** contained in commit `008a3e2` alone), the owner reported `763/763` passing in `122.876s` (owner-reported terminal validation; no dedicated retained log file — see [TRACE.md](TRACE.md) for provenance).
+  **Measured at `origin/main` `9e17c14093e49528539f3a299437430c4b9bafa7`** (December 20, 2026): `Ran 763 tests in 119.242s`, `OK`, exit 0, in WSL Ubuntu 24.04.2 LTS (kernel `6.6.87.1-microsoft-standard-WSL2`) with Python 3.12.3.
+  - **Clone source:** the WSL clone was made from the local Windows repository pinned to that SHA (WSL had no GitHub credentials). The commit was verified equal in both repositories before running.
+  - This supersedes the earlier owner-reported `763/763` on `008a3e2` plus uncommitted Round A changes, which had no retained log.
+- **Re-runs at `9e17c14` in WSL** (same clone; outputs kept outside the repository and not committed; committed evidence files were not overwritten):
+  - Layer 2 probe suite: `python3 -m tests.security.layer2_input_trust --output-json <scratch path>` → 10/10 PASS.
+  - Layer 1 probe: `python3 -m tests.probes.run_probes layer1` → 2/2 PASS.
+  - Layer 3 probe: `python3 -m tests.probes.run_probes layer3` → 2/2 PASS.
+  - Layer 5 restart cross-layer test: `python3 -m unittest tests.probes.test_l5_xl3_01 -v` → `Ran 6 tests`, `OK`.
+  - Layer 6 redaction: `python3 -m unittest tests.unit.test_redaction tests.unit.test_redaction_call_sites -v` → `Ran 29`, `OK`.
+  - Layer 7 limits: `python3 -m unittest tests.unit.test_policy_limits tests.integration.test_policy_limits_server -v` → `Ran 26`, `OK`.
+  - Layer 6 and Layer 7 commands were each run three times; all runs passed. One earlier invocation exited with code 2 while printing `OK`; it could not be reproduced (see [TRACE.md](TRACE.md)).
+  - Not re-run here: Layer 4 probes and `L5-ISO-01` (both need the live Docker/OpenShell runtime).
 - **Layer 1 and Layer 3 multi-process probes** (isolated ephemeral loopback processes and temp simulation state; safe to run without Docker):
   ```bash
   python3 -m tests.probes.run_probes layer1
@@ -122,6 +142,9 @@ Key verified requirements:
 - **`L5-ISO-01` topology limitation:** In the isolated `compose.l5-iso.yaml` run, only Layer 1 (`identity`) was actively disabled; Layers 2 and 3 were **absent** from the minimal topology, and external Layer 4 was absent.
 - **`L5-XL3-01` test-only gate limitation:** Uses a test-scope patched `RESTART_PATH_ENABLED = True` and a stubbed MCP Gateway; it verifies fail-closed ACK logic, not production restart execution.
 - **Best-effort Audit producer delivery:** Producer-to-Audit emission has documented best-effort boundaries (no guarantee that every producer event is durably recorded).
+- **Redaction before audit submission (not implemented):** Layer 6 redaction (`watchtower/common/redaction.py`) applies to tool output and CLI JSON. Audit ingest rejects secret-shaped events rather than redacting them, and redacting payloads before audit submission is not implemented. The design decision is pending Owner A.
+- **Layer 3 test-mode toggle (known open issue, not fixed):** `tool_policy` can be disabled only under `WATCHTOWER_TEST_MODE=isolated_synthetic` with its scoped toggle. With it disabled, `restart_service` is still forwarded to the MCP Gateway; the Tool Backend stub refuses it (`403 tool_disabled`). See [TRACE.md](TRACE.md) `L5-XL3-01` limitation 5.
+- **Layer 7 scope (availability, not one of the five layers):** per-identity token bucket (burst 20, refill 1 token/s) and a gateway circuit breaker (opens after 5 consecutive gateway failures for a 30 s cooldown), both in `watchtower/policy/limits.py`. State is in memory per Policy process, so it resets on restart. These controls limit availability; they are not authorization. Denied calls never trip the breaker.
 - **Operational notes:** Host-side Nginx `chmod 0644` permissions are not tracked in Git; TLS rotation is non-atomic; `L4-ISO-01` cleanup diagnostics do not yet warn on non-zero teardown return codes (see [docs/runtime-topology.md](docs/runtime-topology.md) §K).
 
 ## Documentation Links
