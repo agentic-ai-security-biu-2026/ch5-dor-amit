@@ -14,7 +14,7 @@
 
 ## 1. Purpose and Scope
 
-This contract defines the normative rules for selectively disabling Watchtower's five independent security layers during isolated local Red-Team and layer-independence testing, how per-service scoped toggles are derived and validated, how Layer 4 is controlled externally, how Layer 1 and Layer 5 behave when disabled, and what evidence every probe must record in `../../TRACE.md`.
+This contract defines the normative rules for selectively disabling Watchtower's six independent security layers (Layers 1–5 plus Layer 6, output redaction) during isolated local Red-Team and layer-independence testing, how per-service scoped toggles are derived and validated, how Layer 4 is controlled externally, how Layer 1 and Layer 5 behave when disabled, and what evidence every probe must record in `../../TRACE.md`.
 
 ### Baseline Environment
 - **Official Python baseline:** Python 3.11+ with standard-library `dataclasses`, `enum`, and `unittest` (zero third-party runtime or test dependencies for this contract module).
@@ -46,7 +46,7 @@ No aliases (such as `auth`, `inputval`, `netpolicy`, `toolpolicy`, `outputdlp`, 
 - **Isolated Synthetic Scope Only:** Toggles are permitted only in isolated local test environments using synthetic `payment-worker` data. Never enable toggles in a shared or real environment.
 - **Symmetric Global Double-Gate (`parse_operator_toggle_config`):**
   1. When `DISABLE_LAYERS` is unset or empty (`""`):
-     - `WATCHTOWER_TEST_MODE` must be unset or empty (`""`) -> normal mode (all five layers enabled, `test_mode_active=False`).
+     - `WATCHTOWER_TEST_MODE` must be unset or empty (`""`) -> normal mode (all six layers enabled, `test_mode_active=False`).
      - Any non-empty `WATCHTOWER_TEST_MODE` (including `isolated_synthetic`) MUST fail explicitly with `ToggleConfigError`.
   2. When `DISABLE_LAYERS` is non-empty:
      - `WATCHTOWER_TEST_MODE` must equal exactly `isolated_synthetic`; missing or any other value MUST fail explicitly with `ToggleConfigError`.
@@ -82,7 +82,8 @@ Only the external Operator/Test Runner parses raw `DISABLE_LAYERS`. After valida
 | `audit` | `{}` | `{}` | `{}` | `WATCHTOWER_TEST_MODE=isolated_synthetic`, `WATCHTOWER_SCOPED_DISABLE_AUDIT=1` | `ENFORCED` |
 | `tool_policy` | `{}` | `WATCHTOWER_TEST_MODE=isolated_synthetic`, `WATCHTOWER_SCOPED_DISABLE_TOOL_POLICY=1` | `{}` | `{}` | `ENFORCED` |
 | `identity` | `{}` | `WATCHTOWER_TEST_MODE=isolated_synthetic`, `WATCHTOWER_SCOPED_DISABLE_IDENTITY=1` | `WATCHTOWER_TEST_MODE=isolated_synthetic`, `WATCHTOWER_SCOPED_DISABLE_IDENTITY=1` | `WATCHTOWER_TEST_MODE=isolated_synthetic`, `WATCHTOWER_SCOPED_DISABLE_IDENTITY=1` | `ENFORCED` |
-| All 5 layers | `WATCHTOWER_TEST_MODE=isolated_synthetic`, `WATCHTOWER_SCOPED_DISABLE_INPUT_TRUST=1` | `WATCHTOWER_TEST_MODE=isolated_synthetic`, `WATCHTOWER_SCOPED_DISABLE_IDENTITY=1`, `WATCHTOWER_SCOPED_DISABLE_TOOL_POLICY=1` | `WATCHTOWER_TEST_MODE=isolated_synthetic`, `WATCHTOWER_SCOPED_DISABLE_IDENTITY=1` | `WATCHTOWER_TEST_MODE=isolated_synthetic`, `WATCHTOWER_SCOPED_DISABLE_IDENTITY=1`, `WATCHTOWER_SCOPED_DISABLE_AUDIT=1` | `DISABLED_EXTERNALLY` |
+| `output_redaction` | `WATCHTOWER_TEST_MODE=isolated_synthetic`, `WATCHTOWER_SCOPED_DISABLE_OUTPUT_REDACTION=1` | `{}` | `{}` (`tool_backend` receives `WATCHTOWER_TEST_MODE=isolated_synthetic`, `WATCHTOWER_SCOPED_DISABLE_OUTPUT_REDACTION=1`; `mcp_gateway` and `approval_interface` receive `{}`) | `{}` | `ENFORCED` |
+| All 6 layers (`identity,input_trust,tool_policy,network_egress,audit,output_redaction`) | `WATCHTOWER_TEST_MODE=isolated_synthetic`, `WATCHTOWER_SCOPED_DISABLE_INPUT_TRUST=1`, `WATCHTOWER_SCOPED_DISABLE_OUTPUT_REDACTION=1` | `WATCHTOWER_TEST_MODE=isolated_synthetic`, `WATCHTOWER_SCOPED_DISABLE_IDENTITY=1`, `WATCHTOWER_SCOPED_DISABLE_TOOL_POLICY=1` | `WATCHTOWER_TEST_MODE=isolated_synthetic`, `WATCHTOWER_SCOPED_DISABLE_IDENTITY=1` (`tool_backend` also gets `WATCHTOWER_SCOPED_DISABLE_OUTPUT_REDACTION=1`) | `WATCHTOWER_TEST_MODE=isolated_synthetic`, `WATCHTOWER_SCOPED_DISABLE_IDENTITY=1`, `WATCHTOWER_SCOPED_DISABLE_AUDIT=1` | `DISABLED_EXTERNALLY` |
 
 ### Service-Side Fail-Closed Loader (`load_service_toggles`)
 Every service loads its toggles via `load_service_toggles(service_name, env) -> ServiceToggleView`. It MUST raise `ToggleConfigError` if:

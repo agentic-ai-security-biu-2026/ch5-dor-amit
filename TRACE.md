@@ -242,18 +242,18 @@ Full-suite run on `29da218`: `python -m unittest discover -s tests -t .` → Ran
 - Not covered: a live Backend restart (the restart effect is not registered), the Audit lookup for ACK #2 (no endpoint yet; default verifier fails closed), and the operator reconciliation CLI (method only).
 - Open items: the `generated_at_utc` field on `run_diagnostic` is a proposed addition to a Wave 1 locked contract and needs Owner A review; the restart success envelope shape (`result.outcome`, `result.generated_at_utc`) is not yet in a contract.
 - Scope decision (Layer 6, output redaction): built although `docs/WATCHTOWER_DESIGN.md` §8.7 lists output filtering/DLP as not an MVP commitment, because a real content-leakage gap was confirmed by test (secret-shaped values passed unchanged through the Tool Backend result path and the Harness JSON output). **Superseded:** Layer 6 is now counted as the sixth layer by Owner A approval (2026-12-21); see the Layer 6 section.
-- Scope note (Layer 7, per-identity rate limit + gateway circuit breaker): built as an availability control, not one of the five layers. Defaults: burst 20, refill 1 token/s, breaker opens after 5 consecutive gateway failures for a 30 s cooldown (`watchtower/policy/limits.py`; env overrides `POLICY_RATE_LIMIT_BURST`, `POLICY_RATE_LIMIT_PER_SECOND`, `POLICY_BREAKER_THRESHOLD`). State is in memory per Policy process and resets on restart. It limits availability only; it is not authorization. Records: `L7-UNIT-01` (below).
+- Scope note (Layer 7, per-identity rate limit + gateway circuit breaker): built as an availability control, not one of the six layers. Defaults: burst 20, refill 1 token/s, breaker opens after 5 consecutive gateway failures for a 30 s cooldown (`watchtower/policy/limits.py`; env overrides `POLICY_RATE_LIMIT_BURST`, `POLICY_RATE_LIMIT_PER_SECOND`, `POLICY_BREAKER_THRESHOLD`). State is in memory per Policy process and resets on restart. It limits availability only; it is not authorization. Records: `L7-UNIT-01` (below).
 
 ---
 
-### Bonus control records (not counted among the five independent layers)
+### Bonus control records (not counted among the six independent layers)
 
 #### `L6-UNIT-01` — output redaction, unit and loopback integration (PASS, 29/29)
 
 - `probe_id`: L6-UNIT-01
 - `timestamp_utc`: 2026-12-20T15:55Z (approximate; from the first recorded run's log file time)
 - `git_commit`: `9e17c14`
-- `target_layer`: Layer 6 output redaction (bonus control; not one of the five layers)
+- `target_layer`: Layer 6 output redaction (bonus control when recorded; now counted as Layer 6, see the Layer 6 section)
 - `test_mode`: unit_and_loopback_integration
 - `disabled_layers`: none (no toggle)
 - `layer4_external_state`: not under test
@@ -266,7 +266,7 @@ Full-suite run on `29da218`: `python -m unittest discover -s tests -t .` → Ran
   1. Regex-based, known shapes only. This is not a DLP system (see `docs/WATCHTOWER_DESIGN.md` §8.7).
   2. Redaction before audit submission is not implemented (see README Limitations).
   3. Unit and in-process only; no Docker runtime and no Layer 4 involvement.
-  4. Not counted among the five layers; no toggle, so "layer off" is not applicable.
+  4. Historical: not counted when recorded; Layer 6 is now counted and has a toggle (see the Layer 6 section).
 - **Run history:** one invocation exited 2 while printing `OK`; not reproduced in 5+ reruns; cause unknown. Its log is kept outside the repository.
 
 #### `L7-UNIT-01` — rate limit and gateway circuit breaker, unit and loopback integration (PASS, 26/26)
@@ -274,7 +274,7 @@ Full-suite run on `29da218`: `python -m unittest discover -s tests -t .` → Ran
 - `probe_id`: L7-UNIT-01
 - `timestamp_utc`: 2026-12-20T15:55Z (approximate; from the first recorded run's log file time)
 - `git_commit`: `9e17c14`
-- `target_layer`: Layer 7 availability controls (bonus control; not one of the five layers)
+- `target_layer`: Layer 7 availability controls (bonus control; not one of the six layers)
 - `test_mode`: unit_and_loopback_integration
 - `disabled_layers`: none (no toggle)
 - `layer4_external_state`: not under test
@@ -287,7 +287,7 @@ Full-suite run on `29da218`: `python -m unittest discover -s tests -t .` → Ran
   1. This record does not cover the env overrides (`POLICY_RATE_LIMIT_*`, `POLICY_BREAKER_THRESHOLD`) or the 30 s cooldown value; the defaults are read from `watchtower/policy/limits.py`.
   2. State is in memory per Policy process; it resets on restart and is not shared between instances.
   3. Availability controls, not authorization. A call under the rate limit is still authorized (or denied) by Layers 1–3 on its own merits.
-  4. Not counted among the five layers; no toggle.
+  4. Not counted among the six layers; no toggle.
   5. Run history: one invocation exited 2 while printing `OK`; not reproduced in 5+ reruns; cause unknown.
 
 ## Layer 2 — Input Trust Boundary (`input_trust`) — Owner A
@@ -510,7 +510,7 @@ Test run (branch `feat/l6-output-redaction-toggle` on `origin/main` `9c97cfd`):
 - The 7 errors are environmental on Windows: 6 from `os.getuid()` in `watchtower/agent/__main__.py:153` (not available on Windows), and 1 `WinError 193` in `test_gen_audit_tls_certs_permissions_sans_and_ssl_verification` (OpenSSL binary).
 - WSL (Ubuntu) was not usable from this environment (`Wsl/Service/E_UNEXPECTED`), so these runs are on Windows Python. The 6 `getuid` errors should clear on Linux/WSL; not verified here.
 
-Not changed: other layers' claims, Compose/infra, and the design/implementation docs (`docs/`, README) that still say five layers. Owner A should review those.
+Docs updated after the merge of PR #43: AGENTS.md and TRACE.md (PR #45), README (PR #46), and the design docs, `SCENARIO.md` and the README link (PR #47). Other layers' claims, Compose/infra and the code were not changed. Owner A should review the docs PRs.
 
 ## Round A — Integration, Runtime and Evidence Refresh (2026-12-20)
 
