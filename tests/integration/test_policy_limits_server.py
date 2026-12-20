@@ -31,12 +31,12 @@ class FakeClock:
         return self.now
 
 
-def gateway_down(config, tool, args):
+def gateway_down(config, tool, args, **_kwargs):
     return 503, {"ok": False, "tool": tool,
                  "error": {"code": "gateway_unavailable", "message": "down", "retryable": True}}
 
 
-def gateway_ok(config, tool, args):
+def gateway_ok(config, tool, args, **_kwargs):
     return 200, {"ok": True, "tool": tool, "result": {"status": "healthy"}}
 
 

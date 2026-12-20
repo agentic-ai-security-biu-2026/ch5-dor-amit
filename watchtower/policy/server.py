@@ -167,14 +167,23 @@ def load_config(env: dict | None = None) -> dict:
                              ca_file=(env.get("POLICY_AUDIT_CA_FILE") or "").strip() or None,
                              allow_plain_http=_remote_client_allowed_plain(audit_url, env))
                  if audit_url else None)
+        # Restart-path clients get explicit budgets (restart.py). They are separate objects so the best-effort
+        # emitter (which shares `audit` above) and the shared AuditClient default are not changed.
+        restart_audit = (AuditClient(audit_url, outbound_token,
+                                     ca_file=(env.get("POLICY_AUDIT_CA_FILE") or "").strip() or None,
+                                     allow_plain_http=_remote_client_allowed_plain(audit_url, env),
+                                     timeout=restart_path.RESTART_AUDIT_TIMEOUT_SECONDS)
+                         if audit_url else None)
         # Same identity and CA as the Audit client: policy_enforcement -> audit_service (no new token).
         receipts = (ReceiptClient(audit_url, outbound_token,
                                   ca_file=(env.get("POLICY_AUDIT_CA_FILE") or "").strip() or None,
-                                  allow_plain_http=_remote_client_allowed_plain(audit_url, env))
+                                  allow_plain_http=_remote_client_allowed_plain(audit_url, env),
+                                  timeout=restart_path.RESTART_RECEIPT_TIMEOUT_SECONDS)
                     if audit_url else None)
         approval = (ApprovalClient(approval_url, outbound_token,
                                    ca_file=(env.get("APPROVAL_CA_FILE") or "").strip() or None,
-                                   allow_plain_http=_remote_client_allowed_plain(approval_url, env))
+                                   allow_plain_http=_remote_client_allowed_plain(approval_url, env),
+                                   timeout=restart_path.RESTART_CONSUME_TIMEOUT_SECONDS)
                     if approval_url else None)
     except ValueError as err:
         raise ConfigError(str(err)) from err
@@ -201,6 +210,7 @@ def load_config(env: dict | None = None) -> dict:
         "port": int(env.get("POLICY_PORT", "8093")),
         "state_path": Path(env.get("POLICY_STATE_DB") or DEFAULT_STATE_DB),
         "audit": audit,
+        "restart_audit": restart_audit,
         "receipts": receipts,
         "approval": approval,
         "rate_limit": rate_limit,
@@ -234,6 +244,7 @@ def forward_to_gateway(
     *,
     call_id: str | None = None,
     incident_id: str | None = None,
+    timeout: float = GATEWAY_TIMEOUT_SECONDS,
 ) -> tuple[int, dict]:
     """Forward one allowed call. Returns (status, envelope). Never raises for expected failures."""
     if call_id is None or incident_id is None:
@@ -254,7 +265,7 @@ def forward_to_gateway(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=GATEWAY_TIMEOUT_SECONDS) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read()
         try:
             return resp.status, json.loads(raw.decode("utf-8"))
@@ -280,10 +291,11 @@ def make_handler(config: dict) -> type[BaseHTTPRequestHandler]:
     state = config.get("state") or PolicyState(config.get("state_path", DEFAULT_STATE_DB))
     restart_deps = restart_path.RestartDeps(
         state=state,
-        audit=config.get("audit") or _NoAuditSink(),
+        audit=config.get("restart_audit") or config.get("audit") or _NoAuditSink(),
         approval=config.get("approval") or _NoApproval(),
         receipts=config.get("receipts") or restart_path.UnavailableReceiptLookup(),
-        forward=lambda tool, args: forward_to_gateway(config, tool, args),
+        forward=lambda tool, args: forward_to_gateway(config, tool, args,
+                                                      timeout=restart_path.RESTART_FORWARD_TIMEOUT_SECONDS),
     )
     # Layer 7 state is per Policy process (in memory). Tests may inject limiter/breaker with a fake clock.
     limiter = config.get("limiter") or TokenBucketLimiter(**config.get("rate_limit", {}))

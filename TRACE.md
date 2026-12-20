@@ -363,4 +363,42 @@ Probe suite: `tests/security/layer2_input_trust/` (tests and evidence only; no p
       5. **`tool_policy` bypass (not fixed on this branch, not exercised by these tests):** from code reading only (`watchtower/policy/engine.py:30-36`, `watchtower/policy/server.py` dispatch around `:147` and `:482`), when `tool_policy` is disabled `decide()` allows `restart_service` and the server forwards it directly to the gateway, skipping approval and ACK. It is not demonstrated by a test yet. Planned: a separate Owner B fix with a regression test (see the Part 3 plan).
       6. **Approval mint needs an Audit ACK:** `watchtower/approval/service.py:93-98` returns `503 audit_ack_missing`, leaving the approval `pending_audit` and unusable until Audit ACKs it. This is why the approval is minted before Audit is restarted. Confirmed by code reading, not by a live negative run.
       7. **Scope:** in-process, loopback, temp SQLite; no Docker, no Layer 4, no Harness runtime. This is cross-layer evidence, not an L5-ISO-type isolation probe.
+  - **Restart pre-forward timeout budget (`fix/restart-preforward-timeout-budget`, Part 3 — PASS):**
+    - **Hop table** (worst case, sequential; the restart path only):
+
+      | Hop | Before (`main` 5a99869) | After | Set at |
+      |---|---|---|---|
+      | ACK #1 `restart_authorization_intent` (Policy → Audit) | 5.0s (shared `AuditClient` default) | **1.0s** | `policy/restart.py` `RESTART_AUDIT_TIMEOUT_SECONDS`, `policy/server.py` `load_config` (`restart_audit`, separate object from the emitter's client) |
+      | Approval consume (Policy → Approval) | 5.0s | **2.0s** | `RESTART_CONSUME_TIMEOUT_SECONDS`, `policy/server.py` `load_config` |
+      | Approval → Audit ACK, nested in the consume | 5.0s (default, `approval/server.py`) | **1.0s** | `approval/server.py` `APPROVAL_AUDIT_TIMEOUT_SECONDS` |
+      | ACK #2 receipt lookup (Policy → Audit) | 5.0s (default) | **1.0s** | `RESTART_RECEIPT_TIMEOUT_SECONDS`, `policy/server.py` `load_config` |
+      | Gateway forward (restart only) | 10s (`GATEWAY_TIMEOUT_SECONDS`) | **6.0s** | `RESTART_FORWARD_TIMEOUT_SECONDS`, `make_handler` (other tools keep 10s) |
+      | **Worst case** | **25.0s** (ACK #1 5 + consume 5 + ACK #2 5 + forward 10) | **10.0s** (1 + 2 + 1 + 6) | |
+      | Nginx sidecar `/tools/call` `proxy_read_timeout` (not changed) | 12s | 12s | `infra/egress/policy-tls-nginx.conf:69` |
+      | Harness per-tool budget (not changed) | 15s | 15s | `agent/state.py:83` |
+
+    - `command_or_config`: `python -m unittest tests.unit.test_restart_timeout_budget tests.unit.test_restart_stub_latency tests.integration.test_restart_timeout_behaviour -v`
+    - **Invariant on `main` (before the fix), run unmodified:** `Ran 4`, `failures=3`. Verbatim messages:
+      - rule 1: `consume 5.0s must exceed inner Audit 5.0s by >= 0.5s, or Policy can give up while Approval still consumes`
+      - rule 2: `worst case 25.0s must be <= sidecar 12.0s - 1.0s`
+      - restart-only forward constant: `False is not true` (`RESTART_FORWARD_TIMEOUT_SECONDS` did not exist; the test was later pointed at `restart.py`)
+      - rule 3 (sidecar 12s < Harness 15s): `ok`, as expected. It holds on both trees.
+    - **Invariant after the fix:** `Ran 4 tests … OK`. Rules 1–3 are checked against the values the loaded config actually produces; the sidecar value is parsed from `policy-tls-nginx.conf`.
+    - **Behaviour (real Approval and Policy HTTP servers; Audit-shaped stub with controllable delay; only the gateway is stubbed):**
+      - `S1` every Audit call answers at 0.9s (just under budget): `restart_executed` in 2.78s, **one** forward with `timeout=6.0`, approval consumed.
+      - `S2` ACK #1 answers at 1.5s (over its 1.0s budget): `403 audit_ack_missing` at 1.02s, zero forwards, approval **not** consumed.
+      - `S3` ACK #1 fast, approval's inner Audit ACK answers at 1.5s: approval returns `503 audit_ack_missing` at 1.04s. Policy receives that answer, not its own timeout (budget 2.0s). Zero forwards. **Known consequence:** the approval is consumed locally (commit before ACK, approval contract), so it is not reusable even though no restart ran. Recorded here, not changed in this PR.
+    - **Backend restart stub latency (grounds the 6.0s forward budget):**
+      - in-process `execute()`, 50 calls: `min=0.01ms p50=0.01ms p99=0.05ms max=0.05ms`
+      - loopback HTTP `POST /execute`, 50 calls after 5 warmups: `min=0.63ms p50=0.79ms p99=16.75ms max=16.75ms`. Earlier runs gave max 31ms and 26ms, so the tail varies by run.
+      - Assertion: max < 1.0s, which gives about 6× headroom under 6.0s (about 190× at the observed maximum). The stub is a refusal, so this is the latency of a fail-closed reply, not of a real restart. A real restart path is not measured here.
+    - **Full suite:** `python -m unittest discover -s tests -t .`. Baseline `origin/main` 5a99869: `Ran 738`, `errors=7`, `skipped=1`. This branch: `Ran 747` (738 + 9 new), `errors=7`, `skipped=1`. The 7 errors are the same environment-only ones as before (6 × `os.getuid` on Windows, 1 × `WinError 193` in TLS cert generation). Nothing new fails.
+    - **Scope limitations:**
+      1. Budgets are PROPOSED MVP defaults (as in `restart.py`, which already says so). Measurements are local and loopback only. A real Audit over TLS, through the sidecar, is not measured.
+      2. The restart-only forward timeout (6.0s) is assumed from a stub, not from a real restart. The Backend restart is a disabled stub, so it can't yet be measured as a real restart.
+      3. The approval's Audit timeout (1.0s) applies to **all** Approval → Audit ACKs (create, outbox replay, consume, attempt), not only the restart path. Slow Audit (over 1s) now yields `pending_audit`/503 sooner, and replay retries it.
+      4. `RESTART_PATH_ENABLED` stays `False`. The behaviour tests force it `True` at test scope only, as before.
+      5. The budgets are checked in-process with real HTTP servers. The Nginx sidecar and Harness budgets are read from config, not exercised. `infra/` and `docs/runtime-topology.md` are unchanged; the hop table above is the record.
+      6. Test stubs for the gateway (`policy_restart_server`, `policy_limits_server`, `test_l5_xl3_01`) now accept the new `timeout=` keyword. Without that, the stub raised `TypeError`, and the restart failed closed as `500 restart_unknown`. `test_l5_xl3_01` 01b caught it. `test_policy_restart_server` did not, because it asserts only the call count.
+    - **`tool_policy` bypass:** not changed here (separate PR, Part 4).
   - **`restart_service` remains disabled (`RESTART_PATH_ENABLED = False`).**
