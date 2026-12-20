@@ -61,6 +61,17 @@ TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 EVIDENCE_MAX_AGE = timedelta(minutes=10)
 RESTART_COOLDOWN = timedelta(minutes=30)
 
+# Pre-forward timeout budget for the restart path (fix/restart-preforward-timeout-budget). Worst case, sequential:
+#   ACK #1 (RESTART_AUDIT) + approval consume (RESTART_CONSUME) + ACK #2 (RESTART_RECEIPT) + forward (RESTART_FORWARD)
+#   = 1.0 + 2.0 + 1.0 + 6.0 = 10.0s, under the Nginx sidecar's 12s proxy_read_timeout and the Harness 15s budget.
+# Rule: an outer timeout is strictly greater than the inner timeouts it covers, plus a margin. The consume covers
+# Approval's own Audit ACK (APPROVAL_AUDIT_TIMEOUT_SECONDS = 1.0 in approval/server.py), so 2.0 > 1.0 + 0.5.
+# Measured Audit latency (TRACE WP8-A4f): p99 43 ms, max 44 ms, so 1.0s is about 23x the observed maximum.
+RESTART_AUDIT_TIMEOUT_SECONDS = 1.0
+RESTART_CONSUME_TIMEOUT_SECONDS = 2.0
+RESTART_RECEIPT_TIMEOUT_SECONDS = 1.0
+RESTART_FORWARD_TIMEOUT_SECONDS = 6.0  # restart-only; every other tool keeps the gateway default (10s)
+
 OUTAGE_CHECK = "health_check"
 OUTAGE_STATUS = "critical"
 OUTAGE_SERVICE_STATUS = "down"

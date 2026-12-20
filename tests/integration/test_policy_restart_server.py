@@ -34,7 +34,7 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def backend_gateway(config, tool, args):
+def backend_gateway(config, tool, args, **_kwargs):
     """Stands in for the gateway. Diagnostics are a critical, down health_check stamped by the Backend;
     restarts are a Backend-confirmed execution (the only shape that counts as CONFIRMED_EXECUTED)."""
     if tool == "run_diagnostic":

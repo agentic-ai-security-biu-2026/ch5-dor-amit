@@ -57,6 +57,7 @@ MAX_BODY_BYTES = 64 * 1024
 DEFAULT_DB = Path(__file__).resolve().parent / "runtime" / "approvals.sqlite3"
 DEFAULT_REPLAY_INTERVAL_SECONDS = 5.0
 DEFAULT_REPLAY_STOP_TIMEOUT_SECONDS = 2.0
+APPROVAL_AUDIT_TIMEOUT_SECONDS = 1.0  # Approval -> Audit ACK; inner to Policy's consume timeout (2.0s)
 CONSUME_PATH = re.compile(r"^/approvals/(apr-[0-9a-f]{32})/(check|consume)$")
 ROUTE_ALLOWED = {
     "create": frozenset({"oncall_engineer"}),
@@ -81,9 +82,12 @@ def load_config(env: dict | None = None) -> dict:
         plain_ok = (env.get("WATCHTOWER_TEST_MODE") == "isolated_synthetic"
                     and urlsplit(audit_url).hostname in ("127.0.0.1", "localhost"))
         try:
+            # Explicit budget (Part 3): inner to Policy's consume timeout (restart.py), so Policy always receives this
+            # service's own answer (including 503 audit_ack_missing) before it times out.
             audit = AuditClient(audit_url, outbound_token,
                                 ca_file=(env.get("APPROVAL_AUDIT_CA_FILE") or "").strip() or None,
-                                allow_plain_http=plain_ok)
+                                allow_plain_http=plain_ok,
+                                timeout=APPROVAL_AUDIT_TIMEOUT_SECONDS)
         except ValueError as err:
             raise ConfigError(str(err)) from err
     else:

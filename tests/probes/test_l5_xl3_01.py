@@ -62,7 +62,7 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def stub_gateway(config, tool, args):
+def stub_gateway(config, tool, args, **_kwargs):
     """The only stubbed hop. Returns the Backend-shaped answers Policy needs; never reaches a Tool Backend."""
     if tool == "run_diagnostic":
         return 200, {"ok": True, "tool": tool, "result": {
