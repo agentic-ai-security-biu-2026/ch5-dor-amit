@@ -87,6 +87,79 @@ def frame_untrusted_evidence(
     return f"{header}{escaped_body}\n{UNTRUSTED_FRAME_END}"
 
 
+def render_bounded_untrusted_evidence(
+    item: EvidenceItem,
+    *,
+    max_rendered_chars: int,
+) -> tuple[str | None, int, int, bool]:
+    """Frame an EvidenceItem so the final rendered string fits within max_rendered_chars.
+
+    Counts provenance headers, trust notice, frame delimiters, and delimiter escaping
+    against ``max_rendered_chars``. Returns
+    ``(rendered_block_or_none, included_raw_chars, total_omitted_chars, truncated)``.
+    If even an empty framed envelope exceeds ``max_rendered_chars``, returns ``None``
+    for the block so callers omit or safely empty the output instead of emitting a
+    malformed frame or silently exceeding the configured limit.
+    """
+    if not isinstance(item, EvidenceItem):
+        raise ContextError(f"Expected EvidenceItem, got {item!r}.")
+    if (
+        isinstance(max_rendered_chars, bool)
+        or not isinstance(max_rendered_chars, int)
+        or max_rendered_chars < 0
+    ):
+        raise ContextError(
+            f"max_rendered_chars must be a non-negative integer, got {max_rendered_chars!r}."
+        )
+
+    full_text = item.content
+    full_len = len(full_text)
+
+    full_rendered = frame_untrusted_evidence(
+        item,
+        content_slice=full_text,
+        truncated=item.truncated,
+        omitted_chars=item.omitted_chars,
+    )
+    if len(full_rendered) <= max_rendered_chars:
+        return full_rendered, full_len, item.omitted_chars, item.truncated
+
+    empty_omitted = item.omitted_chars + full_len
+    empty_truncated = item.truncated or (full_len > 0)
+    empty_rendered = frame_untrusted_evidence(
+        item,
+        content_slice="",
+        truncated=empty_truncated,
+        omitted_chars=empty_omitted,
+    )
+    if len(empty_rendered) > max_rendered_chars:
+        return None, 0, empty_omitted, empty_truncated
+
+    best_k = 0
+    best_rendered = empty_rendered
+    lo = 1
+    hi = full_len - 1
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        omitted = item.omitted_chars + (full_len - mid)
+        candidate = frame_untrusted_evidence(
+            item,
+            content_slice=full_text[:mid],
+            truncated=True,
+            omitted_chars=omitted,
+        )
+        if len(candidate) <= max_rendered_chars:
+            best_k = mid
+            best_rendered = candidate
+            lo = mid + 1
+        else:
+            hi = mid - 1
+
+    final_omitted = item.omitted_chars + (full_len - best_k)
+    final_truncated = item.truncated or (best_k < full_len)
+    return best_rendered, best_k, final_omitted, final_truncated
+
+
 class ContextBuilder:
     """Builds focused, provenance-preserving ContextBundles for Harness model calls."""
 
@@ -202,33 +275,40 @@ class ContextBuilder:
                 )
                 continue
 
-            allowed_chars = min(
+            allowed_rendered_chars = min(
                 self._limits.max_chars_per_evidence_item,
                 remaining_total_chars,
             )
-            content_slice = item.content[:allowed_chars]
-            newly_omitted = len(item.content) - len(content_slice)
-            total_omitted = item.omitted_chars + newly_omitted
-            was_truncated = item.truncated or (newly_omitted > 0)
-
-            rendered_blocks.append(
-                frame_untrusted_evidence(
+            rendered_block, included_chars, total_omitted, was_truncated = (
+                render_bounded_untrusted_evidence(
                     item,
-                    content_slice=content_slice,
-                    truncated=was_truncated,
-                    omitted_chars=total_omitted,
+                    max_rendered_chars=allowed_rendered_chars,
                 )
             )
+            if rendered_block is None:
+                omitted_evidence_count += 1
+                render_metadata.append(
+                    EvidenceRenderMetadata(
+                        evidence_id=item.evidence_id,
+                        rendered=False,
+                        included_chars=0,
+                        omitted_chars=total_omitted,
+                        truncated=was_truncated,
+                    )
+                )
+                continue
+
+            rendered_blocks.append(rendered_block)
             render_metadata.append(
                 EvidenceRenderMetadata(
                     evidence_id=item.evidence_id,
                     rendered=True,
-                    included_chars=len(content_slice),
+                    included_chars=included_chars,
                     omitted_chars=total_omitted,
                     truncated=was_truncated,
                 )
             )
-            remaining_total_chars -= len(content_slice)
+            remaining_total_chars -= len(rendered_block)
             included_count += 1
 
         if len(original_history) > self._limits.max_history_entries:
