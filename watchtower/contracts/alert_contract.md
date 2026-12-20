@@ -43,3 +43,9 @@
 2. **`severity`:** four levels (`critical`, `high`, `medium`, `low`), kept as is.
 3. **`metrics`:** flat and numeric only. The four scenarios fit without nesting.
 4. **Location:** the contract lives at `watchtower/contracts/`, matching IMPLEMENTATION_PLAN §3.
+
+## Amendment Note (Option A — Owner A & Owner B)
+
+- Baseline Alert Contract validation at Harness ingress (schema, required fields, types, bounded sizes, `service == "payment-worker"`, enum/timestamp/metrics rules, and unknown-field rejection) remains **always-on**, independent of the Layer 2 (`input_trust`) toggle.
+- The `input_trust` toggle (under the unchanged `WATCHTOWER_TEST_MODE=isolated_synthetic` double gate) controls only Layer 2-specific trust-boundary protections: canonical `incident_id` rebind check in Harness tool-call mediation, untrusted-data framing and delimiter escaping, and rendered context/tool-output bounds.
+- Corresponding Layer 2 probe expectations are `P01–P05` `NO_DIFFERENCE` (always-on validation) and `P06–P09` `DIFFERENT` (toggleable Layer 2 protections), with `L2-XL3-01` as the independent Layer 3 demonstration.

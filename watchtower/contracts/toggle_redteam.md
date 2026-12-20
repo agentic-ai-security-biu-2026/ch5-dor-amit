@@ -115,7 +115,15 @@ Disabling one layer affects only its own enforcement/recording point and must ne
 - **MVP `Monitoring -> Harness` decision:** `Monitoring -> Harness` is **not** a Layer 1 authentication boundary in the current MVP, provided Monitoring is a local component invoking Harness directly without a separate network-facing API. Harness still enforces Layer 2 deterministic input validation on every alert. `LayerId.IDENTITY` is not included in `harness` toggles for this MVP. If Monitoring is later deployed as a network-addressable service talking to Harness over HTTP or another network interface, that interface becomes a Layer 1 boundary and must be added to `harness` via a coordinated contract revision.
 
 ### Layer 2 (`input_trust`)
-- Disables Harness deterministic alert schema/scope/size validation, canonical `incident_id` rebind rejection, and trust-label framing in Context Builder. Layers 1, 3, 4, and 5 remain active.
+- Disables **only** Layer 2-specific trust-boundary protections in Harness:
+  - canonical `incident_id` rebind check during tool-call mediation,
+  - untrusted-data framing and delimiter escaping in `ContextBuilder` and tool-turn rendering, and
+  - rendered context/tool-output bounds enforced by `ContextBuilder`.
+- **Baseline Alert Contract validation remains always-on**, independent of the `input_trust` toggle (structural schema, required fields, types, bounded sizes, `service == "payment-worker"`, enum/timestamp/metrics checks, and unknown-field rejection).
+- The symmetric global double-gate (`WATCHTOWER_TEST_MODE=isolated_synthetic` + `WATCHTOWER_SCOPED_DISABLE_INPUT_TRUST=1`) remains unchanged.
+- Layers 1, 3, 4, and 5 remain active.
+
+**Approved amendment (Option A — Owner A & Owner B):** Clarifies that baseline Alert Contract validation at Harness ingress is always-on and is **not** toggled off by `input_trust`. Only Layer 2-specific trust-boundary protections (canonical `incident_id` rebind check, untrusted-data framing/escaping, and rendered context/tool-output bounds) are gated by `input_trust`. Corresponding Layer 2 probe expectations are `P01–P05` `NO_DIFFERENCE` (always-on validation) and `P06–P09` `DIFFERENT` (toggleable Layer 2 protections), with `L2-XL3-01` as the independent Layer 3 demonstration.
 
 ### Layer 3 (`tool_policy`)
 - Disables Policy Enforcement authorization checks (allowlist, parameter/scope validation, restart preconditions/approval checks) in controlled tests. Does not disable Layer 1 authentication, does not create a network route around Layer 4, and does not disable Layer 5 audit recording.

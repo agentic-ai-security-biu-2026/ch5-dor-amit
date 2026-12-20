@@ -225,7 +225,7 @@ Entry point: `python3 -m tests.security.layer4_network` (`tests/security/layer4_
 2. **Non-atomic TLS rotation:** `watchtower-policy-tls-init` uses `rm -f` + `cp` in `policy-tls-certs`; rotate during a controlled maintenance window and recreate both `watchtower-policy-tls` and the `watchtower-harness` sandbox.
 3. **`L4-ISO-01` cleanup diagnostics:** The `finally:` teardown block in `tests/security/layer4_network/runner.py` attempts all removals unconditionally but does not yet surface unexpected non-zero cleanup return codes as warnings.
 4. **Live LLM proxy (future work):** `TF_API_KEY` is excluded from the Harness sandbox; live Token Factory execution requires a separately designed external LLM proxy outside the sandbox boundary.
-5. **Remaining Watchtower work packages:** WP8-A4 producer Audit client integration (Policy ACK #1 / ACK #2, Approval periodic outbox replay, Gateway/Backend Audit emission, Harness relay endpoint), Wave 2 Human Approval & `restart_service` preconditions, formal Layer 2 isolated probes, and final submission packaging (WP13) remain outstanding.
+5. **Remaining Watchtower work packages:** WP8-A4 producer Audit client integration (Policy ACK #1 / ACK #2, Approval periodic outbox replay, Gateway/Backend Audit emission, Harness relay endpoint), Wave 2 Human Approval & `restart_service` preconditions, and final submission packaging (WP13) remain outstanding. *(The synthetic Layer 2 isolated probe suite is now implemented and recorded for `L2-P01`–`L2-P09` and `L2-XL3-01` in `TRACE.md` and `tests/security/layer2_input_trust/evidence/layer2_probe_suite.json`; these scripted-LLM probes do not establish real-LLM prompt-injection resistance.)*
 
 ---
 
