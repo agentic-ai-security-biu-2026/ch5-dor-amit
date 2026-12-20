@@ -322,4 +322,8 @@ def run(
 
 
 if __name__ == "__main__":
+    # Model text can contain characters the host console cannot encode (e.g. cp1252 on Windows).
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     sys.exit(run())
