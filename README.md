@@ -150,7 +150,7 @@ Key verified requirements:
 
 ## Documentation Links
 
-- [SCENARIO.md](SCENARIO.md) — Background story, use case, threat model, and five-layer map
+- [SCENARIO.md](SCENARIO.md) — Background story, use case, threat model, and six-layer map
 - [TRACE.md](TRACE.md) — Security probe evidence and Round A reconciliation
 - [SUBMIT.md](SUBMIT.md) — Submission checklist
 - [docs/runtime-topology.md](docs/runtime-topology.md) — Authoritative runtime topology, TLS, OpenShell, and timeout hierarchy

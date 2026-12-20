@@ -9,7 +9,7 @@
 ## 1. Implementation principles
 
 1. Build a **thin, working end-to-end baseline** first; do not wait for all four scenarios or every business feature before starting security-layer implementation.
-2. Begin implementing and testing the five security layers immediately after the baseline vertical slice is usable.
+2. Begin implementing and testing the five security layers (plus Layer 6, output redaction, approved 2026-12-21) immediately after the baseline vertical slice is usable.
 3. Keep minimum safe boundaries from the first executable tool call. Never expose arbitrary tools, shell commands, filesystem access, or unrestricted actions in the baseline.
 4. Treat layer independence as an architectural requirement from Phase 0, not as a late testing task.
 5. Define and review shared contracts before parallel implementation.
@@ -209,7 +209,7 @@ Approval record should bind:
 - Unique approval identifier / one-time consumption state.
 - Decision and timestamp.
 
-Approval must be explicitly authenticated and atomically consumed to prevent replay or concurrent reuse. Human approval remains part of Layer 3 for the MVP; it is not a sixth layer.
+Approval must be explicitly authenticated and atomically consumed to prevent replay or concurrent reuse. Human approval remains part of Layer 3 for the MVP; it is not a separate layer. (Layer 6 is output redaction, a separate layer; see `WATCHTOWER_DESIGN.md` §8.)
 
 ### 5.5 Audit Event and acknowledgement Contract — Wave 2
 
@@ -254,7 +254,7 @@ Layer 1 establishes who is calling. It does not make the Layer 3 authorization d
 Adopt the following proposed MVP convention consistently with `WATCHTOWER_DESIGN.md`:
 
 ```env
-# Empty means all five layers are enabled.
+# Empty means all six layers are enabled.
 DISABLE_LAYERS=
 
 # Example: controlled independence test only
@@ -377,9 +377,9 @@ Exit criteria:
 - The Harness-to-policy-to-MCP path is explicit and testable.
 - Once these criteria pass, Phase 3 security implementation starts immediately; completion of all four scenarios is not a prerequisite.
 
-### Phase 3 – Implement the five security layers (start immediately after Phase 2)
+### Phase 3 – Implement the security layers (five plus Layer 6, start immediately after Phase 2)
 
-Implement the five layers in parallel where ownership and contracts allow. Security work must not wait for Phase 4 business completeness. Exact owner assignments are in `TEAM_WORK_SPLIT.md`.
+Implement the six layers in parallel where ownership and contracts allow. Security work must not wait for Phase 4 business completeness. Exact owner assignments are in `TEAM_WORK_SPLIT.md`.
 
 #### Layer 1 – Identity & Authentication
 - Implement unique service identities and scoped credentials.
@@ -431,7 +431,7 @@ Implement the five layers in parallel where ownership and contracts allow. Secur
 - **Required independence probe:** with preventive layers disabled, perform a safe controlled non-restart probe/action and verify the protected audit record includes actor, action, decision/result, timestamp, and incident context. This is a detective test: Layer 5 is expected to record, not block, the probe.
 
 Phase 3 exit criteria:
-- Each of the five layers has an implemented enforcement/recording point.
+- Each of the six layers has an implemented enforcement/recording point.
 - Each layer's toggle affects only that layer in isolated test mode.
 - Each layer has at least one repeatable independent probe.
 - Layer 4 direct Harness → MCP bypass test is demonstrated from the actual Harness runtime.
@@ -492,7 +492,7 @@ Run tests in an isolated local environment with synthetic data. Never disable co
 
 For each layer, execute and document the applicable test modes:
 
-1. **All Enabled:** run the probe with all five layers enabled and confirm the expected defense-in-depth behavior.
+1. **All Enabled:** run the probe with all six layers enabled and confirm the expected defense-in-depth behavior.
 2. **Target Layer Disabled:** disable only the target layer and demonstrate that the target protection is lost or weakened as expected; re-enable it and confirm the protection returns.
 3. **Single-Layer Isolation:** enable only Layer X and disable the other four layers. Demonstrate that Layer X still provides its own defined security property. For detective Layer 5, verify reliable recording rather than prevention.
 4. **Defense-in-Depth / Disable-One:** disable one layer while keeping the others enabled. Demonstrate that another independent layer still blocks or detects the relevant attack where that relationship is meaningful.
@@ -516,7 +516,7 @@ For every layer:
 - Save evidence and accurately label any failed, partial, or unverified test.
 
 Exit criteria:
-- Five layers have distinct enforcement/recording points and repeatable evidence.
+- Six layers have distinct enforcement/recording points and repeatable evidence.
 - Isolation tests demonstrate each layer's own contribution.
 - Disable-one tests demonstrate meaningful cross-layer resilience.
 - No layer is credited merely because another layer blocks the same probe.
@@ -529,7 +529,7 @@ Tasks:
 - Full regression across all four scenarios and all four tools.
 - Failure-mode tests: LLM unavailable, malformed LLM response, tool timeout, policy unavailable, MCP unavailable, audit unavailable, network enforcement failure, and uncertain restart result.
 - Verify no automatic retry of a restart with unknown outcome.
-- Complete `SCENARIO.md` with story/background, use case, business impact, threat model, and mapping of the five implemented layers to threats/probes.
+- Complete `SCENARIO.md` with story/background, use case, business impact, threat model, and mapping of the six implemented layers to threats/probes.
 - Complete `TRACE.md` (or the official accepted equivalent) with reproducible test evidence and results.
 - Complete `README.md` with setup, configuration, run/test instructions, architecture summary, limitations, team names/GitHub usernames, and an accessible demo link.
 - Complete `SUBMIT.md` against the official checklist and include an Apache-2.0 `LICENSE`.
@@ -620,7 +620,7 @@ No phase or layer is claimed complete without observed implementation and test e
 
 > Historical snapshots above (`2608f67`, `feat/wp7-openshell-spike` over `7c9f7f5`) are preserved as written. Current status as of **2026-12-20** (base commit `008a3e2` plus uncommitted Round A / C2 working-tree changes — **not** contained in commit `008a3e2` alone):
 
-- **Frozen Read-only MVP scope:** Four deterministic synthetic scenarios (`service_unavailable`, `high_error_rate`, `high_latency`, `resource_pressure`), three implemented read-only tools (`query_logs`, `run_diagnostic`, `read_config`), mediated path `Harness -> Policy Enforcement -> MCP Gateway -> Tool Backend -> Payment Worker Simulation`, five security layers (L1–L5), independent passive durable Audit Service (`compose.audit.yaml`), and deterministic offline Harness verification (`--deterministic-offline-check`).
+- **Frozen Read-only MVP scope:** Four deterministic synthetic scenarios (`service_unavailable`, `high_error_rate`, `high_latency`, `resource_pressure`), three implemented read-only tools (`query_logs`, `run_diagnostic`, `read_config`), mediated path `Harness -> Policy Enforcement -> MCP Gateway -> Tool Backend -> Payment Worker Simulation`, six security layers (L1–L6), independent passive durable Audit Service (`compose.audit.yaml`), and deterministic offline Harness verification (`--deterministic-offline-check`).
 - **Excluded / deferred:** Real `restart_service` execution (`RESTART_PATH_ENABLED = False`, Backend stub refuses, `restart_effect.py` dormant), completed Human Approval → Restart workflow (standalone Approval exists but is unconnected), and live in-sandbox LLM execution (`TF_API_KEY` excluded pending an external proxy).
 - **Evidence & validation summary** (see [TRACE.md](../TRACE.md) for full provenance):
   - Full regression: `763/763` passing (`122.876s`, owner-reported terminal validation on uncommitted Round A working tree; earlier clean `008a3e2` log recorded `757/757`).

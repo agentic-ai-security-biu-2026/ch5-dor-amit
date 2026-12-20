@@ -95,7 +95,7 @@ The cross-cutting areas have a proposed primary owner and reviewer so they do no
 | WP7 – Layer 4 network egress / OpenShell or fallback | A | Yes, after Phase 1 topology; coordinate Harness placement | Actual Harness runtime; MCP and Policy network paths |
 | WP8 – Separate Audit Service + protected storage / Layer 5 | A | Yes, after Wave 2 Audit event/ACK contract | Durable persistence semantics; event producers in A and B components |
 | WP9 – Thin end-to-end read-only baseline integration | Both | Joint early milestone | Minimum WP1–WP4 interfaces; read-only Policy path from WP5; Phase 1 runtime topology decision. WP9 does **not** wait for WP7's completed Layer 4 enforcement; WP7 proceeds in parallel. |
-| WP10 – Five-layer implementation and integration | Each layer owner | Partly; starts immediately after baseline | Wave 1 plus relevant Wave 2 contracts; actual runtime boundaries |
+| WP10 – Six-layer implementation and integration | Each layer owner | Partly; starts immediately after baseline | Wave 1 plus relevant Wave 2 contracts; actual runtime boundaries |
 | WP11 – Complete remaining scenarios/features | A/B by component | Yes | Baseline interfaces; scenario/tool contracts |
 | WP12 – Layer independence, Red Team, and evidence | Each layer owner; A coordinates | Partly | Implemented controls and operator-only toggles |
 | WP13 – Final integration, documentation, and demo | Both | Shared integration | Verified implementation/results |
@@ -181,7 +181,7 @@ Owner A may add Layer 4 wiring and the Layer 4 overlay without changing B's back
 - Each owner supplies a small mock or fixture for any owner-managed interface so the other can proceed.
 - Complete Wave 2 immediately after parallel coding begins; do not make internal A/B schemas a prerequisite for the first PRs.
 - A thin read-only end-to-end baseline is the first integration milestone; do not wait for all four scenarios or for Layer 4 enforcement to be complete (the runtime topology must already be agreed).
-- Start five-layer implementation immediately after that baseline; complete remaining scenarios/features in parallel where interfaces permit.
+- Start six-layer implementation (five plus Layer 6, output redaction) immediately after that baseline; complete remaining scenarios/features in parallel where interfaces permit.
 - Changes to shared contracts are discussed before implementation changes.
 - Integrate small PRs frequently.
 - Keep a known-good `main` branch.
@@ -242,7 +242,7 @@ The final release must satisfy the current Challenge #5 submission instructions:
 - Publish the repository under the `agentic-ai-security-biu-2026` organization as `ch5-<team-slug>`. It may remain private during development but must be **made public manually by the release owner by 22 December 2026, 23:59**. Do not rely on scheduled automation to change repository visibility.
 - Create the `submission-v1` tag on the default branch.
 - Complete `SUBMIT.md` and include an Apache-2.0 `LICENSE`.
-- Complete `SCENARIO.md` and `TRACE.md` (or `REDTEAM.md`), with evidence for at least five independent layers and the required independence demonstration.
+- Complete `SCENARIO.md` and `TRACE.md` (or `REDTEAM.md`), with evidence for at least five independent layers (six counted, including Layer 6) and the required independence demonstration.
 - Update `README.md` with the team name, member names and GitHub usernames, Challenge #5 identification, run instructions / pointer to the guide, and a demo link accessible without requesting permission.
 - Provide slides or a recording of **no more than 5–7 minutes**; link it from `README.md`.
 - Check the repository for secrets, credentials, and real sensitive data before making it public.
