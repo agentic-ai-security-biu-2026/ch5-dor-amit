@@ -1,6 +1,6 @@
 # Watchtower — Security-Layered Read-Only Incident Triage
 
-Watchtower is a security-layered, **read-only** AI incident-triage MVP built for Challenge #5 (*Seven Layers Deep*). It investigates deterministic synthetic incidents affecting a single fictional service — Orbita Cloud's `payment-worker` — gathering bounded operational evidence through three read-only tools along a strictly mediated service path protected by five security layers (Identity, Input Trust, Tool Execution Policy, Network Egress, and passive durable Audit).
+Watchtower is a security-layered, **read-only** AI incident-triage MVP built for Challenge #5 (*Seven Layers Deep*). It investigates deterministic synthetic incidents affecting a single fictional service — Orbita Cloud's `payment-worker` — gathering bounded operational evidence through three read-only tools along a strictly mediated service path protected by six security layers (Identity, Input Trust, Tool Execution Policy, Network Egress, passive durable Audit, and Output Redaction).
 
 ## Team and Demo
 
@@ -23,7 +23,7 @@ Watchtower is a security-layered, **read-only** AI incident-triage MVP built for
   ```text
   Harness -> Policy Enforcement -> MCP Gateway -> Tool Backend -> Payment Worker Simulation
   ```
-- Enforces **five security layers** (L1–L5) with operator-only, isolated-synthetic toggle support (`DISABLE_LAYERS` + `WATCHTOWER_TEST_MODE=isolated_synthetic`; Layer 4 toggled externally).
+- Enforces **six security layers** (L1–L6) with operator-only, isolated-synthetic toggle support (`DISABLE_LAYERS` + `WATCHTOWER_TEST_MODE=isolated_synthetic`; Layer 4 toggled externally).
 - Runs an **independent passive Audit Service** with durable SQLite storage (`WAL` + `synchronous=FULL`), dedicated TLS ingress, secret rejection, and read-only receipt lookup (`policy_enforcement` only).
 - Supports **deterministic offline Harness verification** (`--deterministic-offline-check`) without placing LLM provider credentials inside the sandbox.
 
@@ -39,7 +39,7 @@ Watchtower is a security-layered, **read-only** AI incident-triage MVP built for
 
 No single layer is claimed to independently block every threat. See [SCENARIO.md](SCENARIO.md) for the threat model and layer-by-layer rationale.
 
-Beyond the five independent layers, two bonus controls are implemented and tested but not counted as layers: Layer 6, output redaction (`watchtower/common/redaction.py`), and Layer 7, per-identity rate limiting + gateway circuit breaker (`watchtower/policy/limits.py`). See [TRACE.md](TRACE.md).
+Layer 6, output redaction (`watchtower/common/redaction.py`), is counted as the sixth layer, with its own toggle and probes `L6-ISO-01` and `L6-XL-01`. Its limits: it is regex/known-shape redaction, not DLP. One bonus control is implemented and tested but not counted as a layer: Layer 7, per-identity rate limiting + gateway circuit breaker (`watchtower/policy/limits.py`). See [TRACE.md](TRACE.md).
 
 ## Scenarios
 
@@ -113,6 +113,7 @@ Key verified requirements:
   - Layer 3 probe: `python3 -m tests.probes.run_probes layer3` → 2/2 PASS.
   - Layer 5 restart cross-layer test: `python3 -m unittest tests.probes.test_l5_xl3_01 -v` → `Ran 6 tests`, `OK`.
   - Layer 6 redaction: `python3 -m unittest tests.unit.test_redaction tests.unit.test_redaction_call_sites -v` → `Ran 29`, `OK`.
+  - Layer 6 probes (`L6-ISO-01`, `L6-XL-01`, CLI and negative toggle cases): `python3 -m unittest tests.security.layer6_output_redaction.test_layer6_probes -v` → `Ran 12`, `OK` (Windows Python 3.13; not re-run in WSL).
   - Layer 7 limits: `python3 -m unittest tests.unit.test_policy_limits tests.integration.test_policy_limits_server -v` → `Ran 26`, `OK`.
   - Layer 6 and Layer 7 commands were each run three times; all runs passed. One earlier invocation exited with code 2 while printing `OK`; it could not be reproduced (see [TRACE.md](TRACE.md)).
   - Not re-run here: Layer 4 probes and `L5-ISO-01` (both need the live Docker/OpenShell runtime).
@@ -144,7 +145,7 @@ Key verified requirements:
 - **Best-effort Audit producer delivery:** Producer-to-Audit emission has documented best-effort boundaries (no guarantee that every producer event is durably recorded).
 - **Redaction before audit submission (not implemented):** Layer 6 redaction (`watchtower/common/redaction.py`) applies to tool output and CLI JSON. Audit ingest rejects secret-shaped events rather than redacting them, and redacting payloads before audit submission is not implemented. The design decision is pending Owner A.
 - **Layer 3 test-mode toggle (known open issue, not fixed):** `tool_policy` can be disabled only under `WATCHTOWER_TEST_MODE=isolated_synthetic` with its scoped toggle. With it disabled, `restart_service` is still forwarded to the MCP Gateway; the Tool Backend stub refuses it (`403 tool_disabled`). See [TRACE.md](TRACE.md) `L5-XL3-01` limitation 5.
-- **Layer 7 scope (availability, not one of the five layers):** per-identity token bucket (burst 20, refill 1 token/s) and a gateway circuit breaker (opens after 5 consecutive gateway failures for a 30 s cooldown), both in `watchtower/policy/limits.py`. State is in memory per Policy process, so it resets on restart. These controls limit availability; they are not authorization. Denied calls never trip the breaker.
+- **Layer 7 scope (availability, not one of the six layers):** per-identity token bucket (burst 20, refill 1 token/s) and a gateway circuit breaker (opens after 5 consecutive gateway failures for a 30 s cooldown), both in `watchtower/policy/limits.py`. State is in memory per Policy process, so it resets on restart. These controls limit availability; they are not authorization. Denied calls never trip the breaker.
 - **Operational notes:** Host-side Nginx `chmod 0644` permissions are not tracked in Git; TLS rotation is non-atomic; `L4-ISO-01` cleanup diagnostics do not yet warn on non-zero teardown return codes (see [docs/runtime-topology.md](docs/runtime-topology.md) §K).
 
 ## Documentation Links
