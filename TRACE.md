@@ -11,7 +11,7 @@ Per-layer security probe evidence and verified integration records. Kept as `TRA
   - Layer 4 (`network_egress`) has no application-level toggle and is controlled externally at its OpenShell v0.1.12 Supervisor enforcement point (WP7).
 - **Historical Wave 1 baseline commit:** `2608f67` (`main`, after merging Owner A PR #9 at `9833163` and Owner B PRs #3/#4/#5/#8). **Historical WP7 review state:** `feat/wp7-openshell-spike` over `origin/main` `7c9f7f5` (PR #10). **Current Round A baseline (2026-12-20):** `main` at `008a3e2` plus uncommitted Round A runtime/probe/doc fixes (frozen **Read-only MVP** scope; see Round A section below).
 
-## Authoritative Five-Layer Map
+## Authoritative Six-Layer Map
 
 Aligned with `docs/WATCHTOWER_DESIGN.md` and `watchtower/contracts/toggle_redteam.md`:
 
@@ -22,9 +22,11 @@ Aligned with `docs/WATCHTOWER_DESIGN.md` and `watchtower/contracts/toggle_redtea
 | 3 | Tool Execution Policy | `watchtower/policy/engine.py` & `watchtower/policy/server.py` (separate Policy Enforcement process; Wave 2 Human Approval inside Layer 3) | `tool_policy` | Read-only path implemented & probed; Dec 20 refresh PASS (`008a3e2`, owner-reported terminal output); Approval/Outbox & durable Audit ACK implemented and tested; **`restart_service` excluded/disabled (`RESTART_PATH_ENABLED = False`)** |
 | 4 | Network Egress Policy | External OpenShell v0.1.12 Supervisor (OPA) enforcing `infra/egress/harness-policy.yaml` around `watchtower-harness` (`NETWORKS: none`) + TLS Sidecar (`172.28.10.10:8443`) | `network_egress` | **Implemented & verified:** WP7 Dec 18 12/12 artifact (`layer4_step3c2_sanitized.json`; sole source for `L4-P01`/`L4-P12`); Dec 20 10/10 artifact (`layer4_round_a_2026-12-20_sanitized.json`: `L4-P02`–`P09`, `L4-P11`, final `L4-ISO-01` PASS) |
 | 5 | Logging & Audit | Independent passive Audit Service (`watchtower/audit/`, WP8-A1/A2) + dedicated TLS ingress & isolated Compose topology (`compose.audit.yaml`, WP8-A3) + producer wiring (WP8-A4a–A4f) | `audit` | **Implemented, verified & merged into `main` (WP8-A1–A4f); `L5-ISO-01` PASS (PR #31 merged as `35a8989`); `L5-XL3-01` PASS (PR #33 merged as `5a99869`)** |
+| 6 | Output Redaction | `watchtower/common/redaction.py` at the Tool Backend result path (`watchtower/tools/backend.py`) and Harness CLI stdout (`watchtower/agent/__main__.py`); separate from Policy, Gateway and Audit | `output_redaction` | **Implemented & merged (PR #43, merge `8b1ec46`); `L6-ISO-01` PASS, `L6-XL-01` PASS (Windows Python, unit-level probes; not re-run in WSL). Regex/known shapes only, not DLP.** |
 
 > **Explicit status disclaimer:**
 > - **Layer 4 (`network_egress`) is implemented and independently verified** via OpenShell v0.1.12 + TLS Sidecar (`docs/runtime-topology.md`). Historical Dec 18 evidence covers all 12 probes (`feat/wp7-openshell-spike`, base `7c9f7f5`); Dec 20 refreshed `L4-P02`–`P09`, `L4-P11`, and `L4-ISO-01` (see Round A section). Earlier Layer 1 / Layer 3 records below that show `layer4_external_state: DISABLED_EXTERNALLY` were captured prior to WP7 and are preserved intact.
+> - **Layer 6 (`output_redaction`) is counted as the sixth layer** by approval of Owner A (Asaf) on 2026-12-21. Probes `L6-ISO-01` and `L6-XL-01` are in the Layer 6 section below. Limits: it is regex/known-shape redaction, not DLP; L6-XL-01 covers the Tool Backend result path with L1 off, not a live full-stack run.
 > - **Layer 5 (`audit`) WP8-A1–A4f are implemented, verified, and merged into `main`; `L5-ISO-01` passed (PR #31 merged as `35a8989`; scope limited to L1 actively disabled, L2/L3 absent, L4 absent externally) and `L5-XL3-01` passed (PR #33 merged as `5a99869`; test-only patched gate + stubbed gateway).**
 > - **`restart_service` execution remains intentionally disabled (`RESTART_PATH_ENABLED = False`)** across Harness, Policy Enforcement, and Tool Backend. Approval/Outbox and Layer 5 durable Audit ACK infrastructure are implemented and verified, while end-to-end restart execution is not enabled or verified.
 > - **Live LLM proxy is NOT yet implemented:** Harness runs with `--deterministic-offline-check` and zero `TF_API_KEY` credentials inside the sandbox.
@@ -40,19 +42,21 @@ Re-runs at `9e17c14` were done in WSL Ubuntu 24.04.2 (Python 3.12.3) from a clon
 | 3 Tool policy | `L3-ENF-01`; `L3-ISO-01` (PASS re-runs at `4aa8b41` and `fff4faf`; earlier PARTIAL record superseded). Dec 20 refresh at `008a3e2`: **owner-reported, no artifact**. | PASS | TRACE only; no tracked JSON | `run_probes layer3`: 2/2 PASS (≈15:32Z) |
 | 4 Network egress | `L4-P02`–`P09`, `L4-P11`, `L4-ISO-01` (Dec 20); `L4-P01`, `L4-P12` (Dec 18) | PASS | `tests/security/layer4_network/evidence/layer4_round_a_2026-12-20_sanitized.json` (10/10); `layer4_step3c2_sanitized.json` (12/12; sole source for `L4-P01`/`L4-P12`) | **Not re-run** (needs the live Docker/OpenShell runtime) |
 | 5 Audit | `L5-ISO-01` (PR #31, `35a8989`; `git_commit` recorded as `unrecorded`); `L5-XL3-01` (PR #33, `5a99869`; test-only gate and stubbed gateway) | PASS | TRACE only; no tracked L5 JSON | `L5-XL3-01` (`tests.probes.test_l5_xl3_01`): 6/6 OK (≈15:33Z). **`L5-ISO-01` not re-run** (needs Docker). |
+| 6 Output redaction | `L6-ISO-01` (off vs on), `L6-XL-01` (L1 off, secret still redacted) (PR #43, merge `8b1ec46`) | PASS | `tests/security/layer6_output_redaction/test_layer6_probes.py`; no tracked JSON | Not re-run in WSL (WSL unavailable when recorded). Windows Python 3.13: focused 72 tests OK. |
 
-### Bonus controls (not counted among the five independent layers)
+### Bonus controls (not counted among the six independent layers)
+
+Layer 6 is no longer a bonus control; its older `L6-UNIT-01` record is kept below as history. See the Layer 6 section.
 
 | Control | Record(s) | Result | Evidence and provenance | Re-run at `9e17c14` (WSL) |
 |---|---|---|---|---|
-| Layer 6, output redaction | `L6-UNIT-01` | Attack: secret-shaped values (AWS key, `Bearer` token, PEM block, `password=...`) in tool output or CLI JSON. Result: replaced with `[REDACTED]`; IDs and benign prose untouched. | `tests/unit/test_redaction.py`, `tests/unit/test_redaction_call_sites.py` (regression lock, PR #20; redaction PR #19). No toggle, so "this layer off" is not applicable. | 29/29 OK, three runs (≈15:55Z) |
 | Layer 7, rate limit + circuit breaker | `L7-UNIT-01` | Attack: a caller floods `/tools/call`; the gateway returns repeated 5xx. Result: `429 rate_limited` with `Retry-After` and no forward; the breaker opens after 5 consecutive gateway failures; Policy denials never trip it. | `tests/unit/test_policy_limits.py`, `tests/integration/test_policy_limits_server.py` (PR #22). No toggle. | 26/26 OK, three runs (≈15:55Z) |
 
 Records `L6-UNIT-01` and `L7-UNIT-01` are below, before the Layer 2 section.
 
 ---
 
-## Active Independent Layer Probes (Five-Layer Contract)
+## Active Independent Layer Probes (Six-Layer Contract)
 
 Probe runner: `tests/probes/run_probes.py` (`python3 -m tests.probes.run_probes layer1` and `layer3`). Starts real Tool Backend, MCP Gateway, and Policy Enforcement as separate processes using ephemeral per-run synthetic tokens and isolated per-run temporary simulation state (`SIMULATION_STATE_FILE`); never reads `.env` or touches `watchtower/simulation/runtime/state.json`. Records validate against `RedTeamProbeRecord`.
 
@@ -237,7 +241,7 @@ Full-suite run on `29da218`: `python -m unittest discover -s tests -t .` → Ran
 - Token scope: `WATCHTOWER_TOKEN_TOOL_BACKEND` is accepted only by `audit_service` and never authorizes a call to `tool_backend`; `tool_backend` accepts only `WATCHTOWER_TOKEN_MCP_GATEWAY`.
 - Not covered: a live Backend restart (the restart effect is not registered), the Audit lookup for ACK #2 (no endpoint yet; default verifier fails closed), and the operator reconciliation CLI (method only).
 - Open items: the `generated_at_utc` field on `run_diagnostic` is a proposed addition to a Wave 1 locked contract and needs Owner A review; the restart success envelope shape (`result.outcome`, `result.generated_at_utc`) is not yet in a contract.
-- Scope decision (Layer 6, output redaction): built although `docs/WATCHTOWER_DESIGN.md` §8.7 lists output filtering/DLP as not an MVP commitment, because a real content-leakage gap was confirmed by test (secret-shaped values passed unchanged through the Tool Backend result path and the Harness JSON output).
+- Scope decision (Layer 6, output redaction): built although `docs/WATCHTOWER_DESIGN.md` §8.7 lists output filtering/DLP as not an MVP commitment, because a real content-leakage gap was confirmed by test (secret-shaped values passed unchanged through the Tool Backend result path and the Harness JSON output). **Superseded:** Layer 6 is now counted as the sixth layer by Owner A approval (2026-12-21); see the Layer 6 section.
 - Scope note (Layer 7, per-identity rate limit + gateway circuit breaker): built as an availability control, not one of the five layers. Defaults: burst 20, refill 1 token/s, breaker opens after 5 consecutive gateway failures for a 30 s cooldown (`watchtower/policy/limits.py`; env overrides `POLICY_RATE_LIMIT_BURST`, `POLICY_RATE_LIMIT_PER_SECOND`, `POLICY_BREAKER_THRESHOLD`). State is in memory per Policy process and resets on restart. It limits availability only; it is not authorization. Records: `L7-UNIT-01` (below).
 
 ---
@@ -482,7 +486,7 @@ The `L2-ISO-01` and `L2-XL3-01` records above are preserved verbatim as captured
 
 ## Layer 6 — Output Redaction (`output_redaction`) — approved sixth layer
 
-Approval: Asaf (Owner A) agreed to count output redaction as a sixth independent layer on 2026-12-21, with a toggle and probes. The five-layer list in `AGENTS.md` is unchanged in this PR and should be updated by Owner A.
+Approval: Asaf (Owner A) agreed to count output redaction as a sixth independent layer on 2026-12-21, with a toggle and probes. `AGENTS.md` now lists six layers (docs branch `docs/layer6-counted-layer`).
 
 - **Enforcement points (separate from Policy, Gateway and Audit):** Tool Backend result path (`watchtower/tools/backend.py`, `execute()`, after the tool runs and before the response leaves the process) and Harness CLI stdout (`watchtower/agent/__main__.py`, the only JSON emission point).
 - **Toggle:** `LayerId.OUTPUT_REDACTION` = `output_redaction`. Scoped variable `WATCHTOWER_SCOPED_DISABLE_OUTPUT_REDACTION=1`, honoured only in `tool_backend` and `harness`, only under `WATCHTOWER_TEST_MODE=isolated_synthetic`. Raw `DISABLE_LAYERS` is refused in every service. Fail-closed default: no toggle means redaction runs.
@@ -506,7 +510,7 @@ Test run (branch `feat/l6-output-redaction-toggle` on `origin/main` `9c97cfd`):
 - The 7 errors are environmental on Windows: 6 from `os.getuid()` in `watchtower/agent/__main__.py:153` (not available on Windows), and 1 `WinError 193` in `test_gen_audit_tls_certs_permissions_sans_and_ssl_verification` (OpenSSL binary).
 - WSL (Ubuntu) was not usable from this environment (`Wsl/Service/E_UNEXPECTED`), so these runs are on Windows Python. The 6 `getuid` errors should clear on Linux/WSL; not verified here.
 
-Not changed: other layers' claims, Compose/infra, AGENTS.md, the Layer 6 scope-decision note at line 219, and the summary table of counted layers. Owner A should update those after reviewing this PR.
+Not changed: other layers' claims, Compose/infra, and the design/implementation docs (`docs/`, README) that still say five layers. Owner A should review those.
 
 ## Round A — Integration, Runtime and Evidence Refresh (2026-12-20)
 
