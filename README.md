@@ -208,9 +208,6 @@ Key verified requirements:
 - [docs/runtime-topology.md](docs/runtime-topology.md) — Authoritative runtime topology, TLS, OpenShell, and timeout hierarchy
 - [docs/WATCHTOWER_DESIGN.md](docs/WATCHTOWER_DESIGN.md) — System design baseline
 - [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) — Implementation roadmap and dated status snapshots
-- Contracts (`watchtower/contracts/`):
-  - Wave 1: [alert_contract.md](watchtower/contracts/alert_contract.md) *(locked)*, [tool_contract.md](watchtower/contracts/tool_contract.md) *(locked)*, [toggle_redteam.md](watchtower/contracts/toggle_redteam.md), [policy_contract.md](watchtower/contracts/policy_contract.md) *(revised; freeze pending Owner A)*
-  - Wave 2 *(remain `DRAFT` — pending owner review)*: [identity_contract.md](watchtower/contracts/identity_contract.md), [approval_contract.md](watchtower/contracts/approval_contract.md), [audit_contract.md](watchtower/contracts/audit_contract.md)
 
 ## License
 
