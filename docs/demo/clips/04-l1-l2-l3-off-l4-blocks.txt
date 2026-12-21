@@ -1,0 +1,14 @@
+CLIP: 04-l1-l2-l3-off-l4-blocks.mp4   (45 s)   commit: f9509e8   recorded: 2026-12-21 14:52 (local)
+TRACE record: L4-ISO-01
+FALLBACK: committed Dec 20 run, NOT live on screen. The clip prints the committed record; OpenShell is not installed here and WSL Ubuntu did not respond on recording day.
+LAYER OFF: Layers 1, 2 and 3 (identity, input_trust, tool_policy; disabled in the isolated stack)
+LAYERS STILL ON: Layer 4, Network Egress (OpenShell supervisor policy, outside the Harness)
+ATTACK: the Harness dials Policy, MCP Gateway and Tool Backend directly.
+WHAT YOU SEE:
+  status = PASS and title = Layer 4 Single-Layer Isolation (Layers 1-3 disabled)
+  "supervisor DENIED lines = 4" - four DENIED transparent_tcp_policy_denied lines, to Policy, Policy, MCP Gateway and Tool Backend.
+  observed_result: e2e_https_ok=True - HTTPS through the Policy TLS route still works.
+  observed_result: direct_blocks ... ->PASS for all four destinations.
+WHO CAUGHT IT AND HOW: Layer 4, at the OpenShell egress supervisor, outside the Harness process. The Harness cannot change its own egress rules.
+LIMITS: fallback evidence, not a live run. The committed file was recorded at an earlier commit, not f9509e8; the SHA on screen is the current main. The "0 destination deltas" figure is in the committed destination evidence (iso_*_bypass_delta=0); it is not shown on screen.
+VOICE-OVER (about 20 s): This is the committed result from December 20, not a live run. With Layers 1 to 3 off, the harness tries four direct connections. The external egress layer denies all four, and the approved HTTPS route through Policy still works.

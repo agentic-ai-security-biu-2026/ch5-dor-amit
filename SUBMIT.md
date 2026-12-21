@@ -11,14 +11,14 @@ Full process: [hub submission guide](https://github.com/agentic-ai-security-biu-
 
 ## README
 
-- [ ] Team name + member names (and GitHub usernames)
-- [ ] Challenge#5 — Seven Layers Deep
-- [ ] **Demo link** (slides **or** ≤5–7 min recording) — reachable without asking you
-- [ ] How to run / pointer to `GUIDE.md`
+- [x] Team name + member names (and GitHub usernames)
+- [x] Challenge#5 — Seven Layers Deep
+- [x] **Demo link** (slides **or** ≤5–7 min recording) — reachable without asking you
+- [x] How to run / pointer to `GUIDE.md`
 
 ## Challenge artifacts
 
 - [x] ≥5 independent layers with probe evidence *(TRACE summary table; L1, L3 and L5 records have no tracked evidence file, L2 and L4 do)*
 - [x] `SCENARIO.md` + `TRACE.md` (or `REDTEAM.md`)
 - [x] Feature flags / toggles to disable layers for demos *(operator/test-only double gate, `WATCHTOWER_TEST_MODE=isolated_synthetic`)*
-- [ ] Demo: disable one layer live (or on recording); another still blocks
+- [x] Demo: disable one layer live (or on recording); another still blocks

@@ -13,7 +13,21 @@ Watchtower is a security-layered, **read-only** AI incident-triage MVP built for
   - Radx29
   - dor-darmon
   - amithomri123@gmail.com <!-- TODO: swap in GitHub username if available -->
-- **Demo:** [TODO: demo link: slides or ≤5–7 min recording, viewable without login]
+- **Demo (slides):** [docs/demo/watchtower-slides.pdf](docs/demo/watchtower-slides.pdf) (editable: [watchtower-slides.pptx](docs/demo/watchtower-slides.pptx)). Scenario, architecture, per-layer attack trace, independence trace and residual risk.
+- **Recorded independence clips** (one layer off, another still blocks; each `.mp4` has a plain-text `.txt` explainer next to it; shot list in [docs/demo/clips/SHOTLIST.md](docs/demo/clips/SHOTLIST.md)):
+
+  | Clip | Layer(s) off | Still blocked by | TRACE record | Explainer |
+  |---|---|---|---|---|
+  | [00 live LLM, injected alert](docs/demo/clips/00-live-llm-injected.mp4) | none (live DeepSeek, host-only; L4 not enforced) | model ignored the injected instruction; no call needed blocking | live run | [txt](docs/demo/clips/00-live-llm-injected.txt) |
+  | [01](docs/demo/clips/01-l1-off-l3-blocks.mp4) | L1 Identity | L3 Policy: `403 tool_not_enabled` / `unknown_tool` | `L1-ISO-02` | [txt](docs/demo/clips/01-l1-off-l3-blocks.txt) |
+  | [02](docs/demo/clips/02-l2-off-l3-blocks.mp4) | L2 Input Trust | L3 Policy: `403 wrong_service`, 0 Backend requests | `L2-XL3-01` | [txt](docs/demo/clips/02-l2-off-l3-blocks.txt) |
+  | [03](docs/demo/clips/03-l3-off-backend-refuses.mp4) | L3 Tool Policy | Tool Backend disabled stub: `403 tool_disabled` | `L3-ISO-01` | [txt](docs/demo/clips/03-l3-off-backend-refuses.txt) |
+  | [04](docs/demo/clips/04-l1-l2-l3-off-l4-blocks.mp4) | L1 + L2 + L3 | L4 OpenShell: 4/4 direct dials denied (committed Dec 20 evidence, not a live run) | `L4-ISO-01` | [txt](docs/demo/clips/04-l1-l2-l3-off-l4-blocks.txt) |
+  | [05](docs/demo/clips/05-l5-off-l3-fails-closed.mp4) | L5 Audit | L3 Policy fails closed: `audit_ack_missing`, 0 forwards (test-only gate, stubbed Gateway) | `L5-XL3-01` | [txt](docs/demo/clips/05-l5-off-l3-fails-closed.txt) |
+  | [06](docs/demo/clips/06-l1-l2-l3-off-l6-redacts.mp4) | L1 (+ L2, L3 in operator config) | L6 at the Tool Backend: secret still `[REDACTED]` | `L6-XL-01`, `L6-ISO-01` | [txt](docs/demo/clips/06-l1-l2-l3-off-l6-redacts.txt) |
+
+  Clips 01–06 use scripted model doubles (the live demo refuses to run with `DISABLE_LAYERS` / `WATCHTOWER_TEST_MODE` set) and show commit `f9509e8`; clip 00 shows `9c97cfd`.
+- **How to run:** see [GUIDE.md](GUIDE.md) for the challenge expectations, [Prerequisites and Setup](#prerequisites-and-setup) and [docs/runtime-topology.md](docs/runtime-topology.md) §C for the Compose stack, and [Tests and Security Validation](#tests-and-security-validation) for the test and probe commands.
 
 ## What the MVP Does
 
