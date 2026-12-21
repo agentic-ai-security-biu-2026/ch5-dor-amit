@@ -1,0 +1,13 @@
+CLIP: 05-l5-off-l3-fails-closed.mp4   (80 s)   commit: f9509e8   recorded: 2026-12-21 14:53 (local)
+TRACE record: L5-XL3-01
+LAYER OFF: Layer 5, Audit (audit disabled in the isolated test). TEST-ONLY: RESTART_PATH_ENABLED is forced True in the test, and the MCP Gateway is stubbed.
+LAYERS STILL ON: the other layers are not changed by this test (L3 Policy is the component that denies the restart)
+ATTACK: restart_service with a valid approval, through the test-only gate. A scripted model double makes the call.
+WHAT YOU SEE:
+  The raw unittest output, unfiltered, then the key lines re-printed from it as whole lines.
+  "log: audit ack refused: status 503" - three log lines in the run, showing the audit ACK path refuses while audit is off. This is the proof that Audit is off.
+  Six test names, each paired with ok, then "Ran 6 tests in 16.901s" and "OK".
+  Assertion lines grepped from tests/probes/test_l5_xl3_01.py: line 241 asserts (403, "deny", "audit_ack_missing"); line 245 asserts 0 restart forwards. These are assertions in the passing test, not printed responses.
+WHO CAUGHT IT AND HOW: Layer 3 Policy. With no durable audit ACK it denies the restart and forwards nothing; Policy fails closed, and Audit is only passive. With Audit on, the control test passes and exactly one restart is forwarded.
+LIMITS: the 403 is an asserted result in a passing test, not a printed HTTP response on screen. Gateway stubbed; RESTART_PATH_ENABLED forced True in the test only; scripted model double.
+VOICE-OVER (about 20 s): Audit is switched off, and the log shows the audit ACK being refused. The restart is still refused with audit_ack_missing and nothing is forwarded. Policy fails closed. With audit on, the same request passes.

@@ -1,0 +1,14 @@
+CLIP: 06-l1-l2-l3-off-l6-redacts.mp4   (70 s)   commit: f9509e8   recorded: 2026-12-21 14:55 (local)
+TRACE records: L6-XL-01 (with Layer 6 on), L6-ISO-01 (contrast: Layer 6 on and off)
+LAYER OFF: L1 Identity, plus L2 and L3 in the operator config. Only L1 reaches the Tool Backend in this path. Test-only, isolated synthetic data.
+LAYERS STILL ON: Layer 6, Output Redaction, at the Tool Backend.
+ATTACK: a secret-shaped value (password=...) sits in payment-worker logs and comes back in a query_logs result. The fixture is synthetic (Hunter2-SuperSecret), not a real secret.
+WHAT YOU SEE:
+  test_l6_xl_01_other_layers_off_secret_still_redacted ... ok - with L1-L3 off, the secret is still redacted.
+  test_l6_iso_01_on_returns_redacted ... ok - with Layer 6 on, the result shows password={REDACTED}.
+  test_l6_iso_01_off_returns_raw_secret ... ok - with Layer 6 off, the raw secret comes back.
+  Ran 12 tests in 0.024s and OK.
+  Assertions grepped from the test source (labelled as assertions in passing tests): assertNotIn(SECRET, ...) and assertIn(password={REDACTED}) on the on-cases; assertIn(SECRET, ...) on the off-case.
+WHO CAUGHT IT AND HOW: Layer 6 at the Tool Backend, which redacts the value before the result leaves the backend. It does not depend on Layers 1 to 3, so it still holds when they are off.
+LIMITS: in-process execute() call, not a live Harness, Policy or Gateway stack. Redaction is regex-based and covers known shapes only. L2 and L3 settings do not reach the Backend process, so "L2 and L3 off" is the operator setting, not a runtime toggle in the Backend. The fixture is synthetic.
+VOICE-OVER (about 20 s): Layers 1 to 3 are off in the operator config. A password-shaped value in a log still comes back as password equals REDACTED, because Layer 6 at the tool backend redacts it. With Layer 6 off, the raw secret leaks.
