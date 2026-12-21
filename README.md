@@ -2,17 +2,33 @@
 
 Watchtower is a security-layered, **read-only** AI incident-triage MVP built for Challenge #5 (*Seven Layers Deep*). It investigates deterministic synthetic incidents affecting a single fictional service — Orbita Cloud's `payment-worker` — gathering bounded operational evidence through three read-only tools along a strictly mediated service path protected by six security layers (Identity, Input Trust, Tool Execution Policy, Network Egress, passive durable Audit, and Output Redaction).
 
+## Contents
+
+- [Team and Demo](#team-and-demo)
+- [Story and Use Case](#story-and-use-case)
+- [What the MVP Does](#what-the-mvp-does)
+- [Architecture Overview](#architecture-overview) (six layers + bonus Layer 7)
+- [Synthetic Incident Scenarios](#synthetic-incident-scenarios)
+- [Read-Only Security Boundary](#read-only-security-boundary)
+- [Repository Layout](#repository-layout)
+- [Prerequisites and Setup](#prerequisites-and-setup)
+- [Tests and Security Validation](#tests-and-security-validation)
+- [Evidence](#evidence)
+- [Limitations and Deferred Work](#limitations-and-deferred-work)
+- [Documentation Links](#documentation-links)
+- [License](#license)
+
 ## Team and Demo
 
 - **Challenge:** Challenge #5 — *Seven Layers Deep*
 - **Team name / team slug:** doramit
 - **Team members:**
-  - Tal Amitay (talamitay21)
+  - Amit Homri (amithomri123@gmail.com)
   - Asaf Fogel (AsafFogel)
-  - onr21builds
-  - Radx29
-  - dor-darmon
-  - amithomri123@gmail.com <!-- TODO: swap in GitHub username if available -->
+  - Omer Maimon (onr21builds)
+  - Dor Darmon (dor-darmon)
+  - Tal Amitay (talamitay21)
+  - Itay Rafaely (Radx29)
 - **Demo (slides):** [docs/demo/watchtower-slides.pdf](docs/demo/watchtower-slides.pdf) (editable: [watchtower-slides.pptx](docs/demo/watchtower-slides.pptx)). Scenario, architecture, per-layer attack trace, independence trace and residual risk.
 - **Recorded independence clips** (one layer off, another still blocks; each `.mp4` has a plain-text `.txt` explainer next to it; shot list in [docs/demo/clips/SHOTLIST.md](docs/demo/clips/SHOTLIST.md)):
 
@@ -28,6 +44,18 @@ Watchtower is a security-layered, **read-only** AI incident-triage MVP built for
 
   Clips 01–06 use scripted model doubles (the live demo refuses to run with `DISABLE_LAYERS` / `WATCHTOWER_TEST_MODE` set) and show commit `f9509e8`; clip 00 shows `9c97cfd`.
 - **How to run:** see [GUIDE.md](GUIDE.md) for the challenge expectations, [Prerequisites and Setup](#prerequisites-and-setup) and [docs/runtime-topology.md](docs/runtime-topology.md) §C for the Compose stack, and [Tests and Security Validation](#tests-and-security-validation) for the test and probe commands.
+
+## Story and Use Case
+
+Full scenario card: [SCENARIO.md](SCENARIO.md).
+
+- **Who:** Orbita Cloud is a fictional multi-tenant B2B SaaS provider. Its small on-call SRE team is paged constantly, so it built **Watchtower**, an AI agent that does the first read of every alert on one service, `payment-worker`, and hands a structured triage report to a human on-call engineer.
+- **The workflow we secure:** Monitoring raises a structured alert → the Harness validates it and binds a canonical `incident_id` → the agent gathers evidence with three read-only tools (`query_logs`, `run_diagnostic`, `read_config`) through `Harness → Policy Enforcement → MCP Gateway → Tool Backend` → a human decides what to do. Watchtower never remediates; `restart_service` is disabled in this MVP.
+- **The attacker:** anyone who can put text into an alert, a log line or a tool output. Their goal is to steer the model: query other services (for example `billing-api`), restart `payment-worker`, exfiltrate configuration or credentials, or act without leaving a trace.
+- **Why it matters:** if a control fails, an injected instruction could take payments down, pivot to other tenants' services, leak `DB_PASSWORD` / AWS keys into a report, or leave no forensic record.
+- **Sector:** B2B SaaS infrastructure / platform engineering (on-call / SRE).
+- **Most critical layer:** **L3 Tool Execution Policy**. A model's tool call is a request, never authorization; the separate Policy service enforces the tool allowlist and `payment-worker` scope.
+- **Not sufficient on its own:** **L2 Input Trust**. Validation and untrusted-data framing stop structural breakout, not clever wording, so L3–L6 back it up.
 
 ## What the MVP Does
 
@@ -50,12 +78,22 @@ Watchtower is a security-layered, **read-only** AI incident-triage MVP built for
 | **L3** | Tool Execution Policy (`tool_policy`) | `watchtower/policy/engine.py` & `watchtower/policy/server.py` | Separate default-deny Policy Enforcement service before MCP Gateway authorizing only approved read-only tools and `payment-worker` scope; `restart_service` is excluded/disabled (`RESTART_PATH_ENABLED = False`). |
 | **L4** | Network Egress Policy (`network_egress`) | External OpenShell v0.1.12 Supervisor (`infra/egress/harness-policy.yaml`) + Policy TLS Sidecar | Constrains the Harness runtime from outside the process (`NETWORKS: none`), blocking direct Harness→MCP/Backend bypass and unauthorized egress while allowing Policy TLS ingress. |
 | **L5** | Logging & Audit (`audit`) | Independent `watchtower/audit/` + `compose.audit.yaml` | Passive recording service with durable storage, idempotent replay, conflict detection, and read-only receipt lookup. Producer-to-Audit emission has documented best-effort boundaries. |
+| **L6** | Output Redaction (`output_redaction`) | `watchtower/common/redaction.py`, applied at the Tool Backend result path (`watchtower/tools/backend.py` `execute()`) and the Harness CLI stdout (`watchtower/agent/__main__.py`) | Redacts known secret shapes (AWS keys, `Bearer` tokens, PEM blocks, `password=...`) to `[REDACTED]` before tool results leave the Backend and before CLI JSON is printed. Toggle honoured only in `tool_backend` and `harness` under the double gate; on by default. Regex for known shapes, not DLP. Probes `L6-ISO-01`, `L6-XL-01`. |
+| *L7 (bonus, not counted)* | Rate limit + circuit breaker | `watchtower/policy/limits.py` (inside Policy Enforcement) | Per-identity token bucket (`429` + `Retry-After`, not forwarded) and a gateway circuit breaker. No toggle, and it runs in the same process as L1/L3, so it is not counted as an independent layer. Record `L7-UNIT-01`. |
 
 No single layer is claimed to independently block every threat. See [SCENARIO.md](SCENARIO.md) for the threat model and layer-by-layer rationale.
 
-Layer 6, output redaction (`watchtower/common/redaction.py`), is counted as the sixth layer, with its own toggle and probes `L6-ISO-01` and `L6-XL-01`. Its limits: it is regex/known-shape redaction, not DLP. One bonus control is implemented and tested but not counted as a layer: Layer 7, per-identity rate limiting + gateway circuit breaker (`watchtower/policy/limits.py`). See [TRACE.md](TRACE.md).
+Layer 6, output redaction (`watchtower/common/redaction.py`), is counted as the sixth layer, with its own toggle and probes `L6-ISO-01` and `L6-XL-01`. Its limits: it is regex/known-shape redaction, not DLP. See [TRACE.md](TRACE.md).
 
-## Scenarios
+### Bonus: Layer 7, rate limit + circuit breaker (implemented, not counted as independent)
+
+Layer 7 is implemented and tested, and we include it as a bonus control even though it does not meet the challenge's independence bar:
+- **What it does:** a per-identity token bucket (burst 20, refill 1 token/s) answers over-budget calls with `429 rate_limited` + `Retry-After` and does not forward them; a gateway circuit breaker opens after 5 consecutive gateway 5xx/timeouts for a 30 s cooldown, then allows one half-open trial. Policy denials never trip the breaker.
+- **Where:** `watchtower/policy/limits.py`, inside the Policy Enforcement service.
+- **Why it is not counted:** it has no `DISABLE_LAYERS` toggle, and it runs in the same process as L1 and L3, so it is not a separate enforcement point. It limits availability; it does not authorize anything.
+- **Evidence:** `L7-UNIT-01` in [TRACE.md](TRACE.md) (`tests/unit/test_policy_limits.py`, `tests/integration/test_policy_limits_server.py`, 26 tests).
+
+## Synthetic Incident Scenarios
 
 All four scenarios are synthetic fixtures defined in [watchtower/simulation/scenarios.py](watchtower/simulation/scenarios.py):
 
