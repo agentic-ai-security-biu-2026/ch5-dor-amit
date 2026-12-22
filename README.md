@@ -20,7 +20,7 @@ Watchtower is a security-layered, **read-only** AI incident-triage MVP built for
 - **Challenge:** Challenge #5 - *Seven Layers Deep*
 - **Team name / slug:** `doramit`
 - **Team members:**
-  - Amit Homri (amithomri123@gmail.com)
+  - Amit Homri (`amithomri`)
   - Asaf Fogel (`AsafFogel`)
   - Omer Maimon (`onr21builds`)
   - Dor Darmon (`dor-darmon`)
